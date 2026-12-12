@@ -818,13 +818,14 @@ def add_material(data: bytes, name, alpha, tex_name, tex_path, new_gtf: bytes, d
 def texture_from_file(path, like: gtf.Gtf, flip=False, limit=0):
     """GTF bytes from a .gtf, a .dds (any DXT1/3/5 or BGRA size/mips) or a .png (any size, encoded in the
     original's format with a new mip chain; flip: the PNG is upright, the game's textures are stored upside down;
-    limit: a PNG is halved until no side is over it, gtf.shrink); the channel remap is taken from the original."""
+    limit: a PNG is halved until no side is over it, gtf.shrink, a DDS loses the mip levels over it); the channel
+    remap is taken from the original."""
     data = Path(path).read_bytes()
     if data[:4] == b'\x89PNG':
         w, h, px = gtf.shrink(*gtf.read_png(path), limit)
         return gtf.gtf_from_rgba(w, h, gtf.flip_rows(w, h, px) if flip else px, like)
     if data[:4] == b'DDS ':
-        return gtf.build_from_dds(data, like.remap)
+        return gtf.build_from_dds(data, like.remap, limit)
     gtf.Gtf(data)
     return data
 
@@ -1142,7 +1143,8 @@ def obj_materials(text, base_dir=None):
 
 
 _material_textures = {}     # (sha1 of the image or colour, size, alpha, upright) -> GTF bytes (one encoding per build)
-MAX_TEXTURE = 1024          # new materials' pictures are halved down to this size (gtf.shrink; 0: kept as they are)
+TEXTURE_CEILING = 2048      # no picture of a season pack is bigger (gtf.shrink halves PNGs, a .dds loses its top mips)
+MAX_TEXTURE = TEXTURE_CEILING   # new materials' pictures are halved down to this size (pack.ini max_texture_size)
 
 
 def material_texture(info):

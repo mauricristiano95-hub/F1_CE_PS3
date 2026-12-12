@@ -28,6 +28,7 @@ void place_thread(int kind);      // core.cpp
 void profile_register_thread();   // core.cpp (host profiler)
 
 extern u32 g_ticks_per_frame_ea;
+void gfxmem_flip();   // hle_gfxmem.cpp
 
 namespace {
 constexpr u32 LOCAL_SIZE = 0x0F900000;
@@ -1474,6 +1475,7 @@ u32 w0tl_ppu();
 HLE_FUNC(cellGcmSetFlip) {
     u32 ctx = (u32)ARG(0), id = (u32)ARG(1);
     if (id > 7) RET((s32)0x802100FF);
+    gfxmem_flip();   // hle_gfxmem.cpp: F1CE_GFXMEM_LOG
     // frames in flight: on hardware the RSX keeps up, and the game rewrites per-frame data in video memory (e.g.
     // fragment programs) assuming it is no longer in use. When the renderer lags, keep the PPU at most
     // F1CE_MAX_FRAMES_AHEAD (default 1) flips ahead of the RSX.
@@ -1514,6 +1516,16 @@ namespace rsx {
 // IO offset -> guest EA, for renderers reading main-memory resources
 u32 io_offset_to_ea(u32 io) { return io_to_ea(io); }
 }  // namespace rsx
+
+// Maps [ea, ea + size) at the next free IO offsets (as cellGcmMapMainMemory) and returns the first one. For
+// hle_gfxmem.cpp, which extends the game's mapped-main surface heap.
+u32 gcm_map_more(u32 ea, u32 size) {
+    const u32 io = g.io_next;
+    io_map(ea, io, size);
+    g.io_next += (size + 0xFFFFF) & ~0xFFFFFu;
+    return io;
+}
+u32 gcm_ea_to_io(u32 ea) { return ea_to_io(ea); }
 
 // PPU-side throttle (lv2.cpp timer_usleep)
 // A PPU wait for the RSX's reference register (the PPU throttle, libgcm's wait for command buffer space): blocks until

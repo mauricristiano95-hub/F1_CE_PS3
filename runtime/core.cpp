@@ -117,8 +117,8 @@ void fatal(const char* fmt, ...) {
             sp = next;
         }
         log_msg(LogLevel::error, "  backtrace (return addresses):%s", bt.c_str());
-        // the game's graphics memory (texture/vertex surfaces, 0x4EEADC local / 0x4EEC20 mapped main): counters at
-        // +76 / +80 of the struct at TOC+19716, the allocators' heap descriptors at TOC+20876 (local) / +20884 (main)
+        // the game's graphics memory (texture/vertex surfaces, 0x4EEADC mapped main / 0x4EEC20 local, hle_gfxmem.cpp): free
+        // bytes at +76 / +80 of the struct at TOC+19716, the heaps at TOC+20876 (main) / +20884 (local)
         if ((u32)c.r[2] == 0x0070F138) {
             const u32 gfx = ld32(0x0070F138 + 19716);
             if (gfx && mem::readable(gfx, 84)) {
@@ -135,7 +135,7 @@ void fatal(const char* fmt, ...) {
                         }
                     }
                 }
-                log_msg(LogLevel::error, "  gfx memory: local counter %08x, main counter %08x;%s", ld32(gfx + 76),
+                log_msg(LogLevel::error, "  gfx memory: main free %08x, local free %08x;%s", ld32(gfx + 76),
                         ld32(gfx + 80), h.c_str());
             }
         }
@@ -500,7 +500,7 @@ std::string process_mem_report() {
     static const struct { const char* name; u32 base, size; } ranges[] = {
         {"main", 0x00010000, 0x12000000 - 0x10000}, {"heap", mem::MAIN_HEAP, mem::MAIN_HEAP_SIZE},
         {"user", mem::USER_BASE, mem::USER_SIZE}, {"local", mem::RSX_LOCAL, mem::RSX_LOCAL_SIZE},
-        {"stacks", mem::STACK_BASE, mem::STACK_SIZE}};
+        {"stacks", mem::STACK_BASE, mem::STACK_SIZE}, {"gfx", mem::GFX_EXTRA, mem::GFX_EXTRA_SIZE}};
     constexpr u32 PAGE = 4096, STEP = 16;
     std::string s;
     char b[160];
@@ -687,6 +687,10 @@ u32 user_alloc(u32 size, u32 align) {
 void user_free(u32 addr) {
     std::lock_guard lk(g_mem_mutex);
     g_user_blocks.erase(addr);
+}
+void commit_gfx_extra(u32 size) {
+    if (size > GFX_EXTRA_SIZE) fatal("graphics memory extension of %x bytes is too big", size);
+    commit(GFX_EXTRA, size);
 }
 u32 user_available() {
     std::lock_guard lk(g_mem_mutex);

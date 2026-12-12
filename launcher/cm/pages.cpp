@@ -335,6 +335,41 @@ void deleted_parts_button(Row& row) {
     }
 }
 
+// the pack's "car textures" switch (pack.ini [build] max_texture_size, read by season_pack.py build): car pictures are
+// kept up to 2048x2048 (the most any picture of a pack can be) or halved down to 1024x1024 so a full grid of big
+// liveries fits the game's graphics memory
+std::string g_halftex_pack;
+bool g_halftex = false;
+bool car_textures_halved() {
+    if (pack() && g_halftex_pack != pack()->path) {
+        Ini ini;
+        ini.load(pack_path("pack.ini"));
+        const int limit = ini.get_int("build", "max_texture_size", 2048);
+        g_halftex = limit > 0 && limit <= 1024;
+        g_halftex_pack = pack()->path;
+    }
+    return g_halftex;
+}
+void car_textures_button(Row& row) {
+    const bool on = car_textures_halved();
+    if (row("halftex", on ? "Car textures: max 1024" : "Car textures: max 2048", on ? Btn::PRIMARY : Btn::LIGHT,
+            on ? "Car pictures bigger than 1024x1024 are halved in the game at Build (the files in the pack stay as they "
+                 "are), so a grid of big liveries fits the game's graphics memory. Click to keep them up to 2048x2048."
+               : "Car pictures are used up to 2048x2048 (bigger ones are halved to 2048 at Build). If a race load hangs "
+                 "or crashes with many big liveries, click to halve them to 1024x1024 in the game at Build (the files in "
+                 "the pack stay as they are).")) {
+        Ini ini;
+        ini.load(pack_path("pack.ini"));
+        ini.set("build", "max_texture_size", on ? "2048" : "1024");
+        if (ini.save(pack_path("pack.ini"))) {
+            g_halftex = !on;
+            log(std::string("car textures: at most ") + (g_halftex ? "1024x1024" : "2048x2048") + " in the game (Build to apply)");
+        } else {
+            message("Car textures", "Could not write " + pack_path("pack.ini"));
+        }
+    }
+}
+
 // the 3D viewer, or the export of the model files the pack lacks (packs made without 3D models)
 void view_3d(Model3D kind, const std::string& id) {
     std::string probe;
@@ -677,6 +712,7 @@ void team_detail(int s, Json& t) {
     if (row("view3d", "3D view", Btn::PRIMARY, "The car as this pack's model files and pictures make it (updates when a file changes)"))
         view_3d(Model3D::CAR, t.str("id"));
     deleted_parts_button(row);
+    car_textures_button(row);
     ImGui::Dummy(ImVec2(0, 8 * S));
     team_cards(t);
     material_cards(t);

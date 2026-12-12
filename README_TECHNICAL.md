@@ -30,6 +30,7 @@ executable reads your own `PS3_GAME` folder at runtime.
 | `runtime/spu_pm.cpp` | the job manager policy module's hot functions rewritten in C++ (buffer lists, DMA info, buffer release, job end, job queue, interrupt entry) |
 | `runtime/hle_frontend.cpp` | front-end additions as Lua source run in the game's own Lua state ("QUIT GAME" button), native Lua error unwinding |
 | `runtime/hle_gcm.cpp` | RSX FIFO front end (jumps/calls, semaphores, labels, reports, flips) |
+| `runtime/hle_gfxmem.cpp` | the game's graphics memory: its mapped-main surface heap made bigger, textures and buffers moved between the VRAM and main heaps when one runs short |
 | `runtime/rsx_gl.cpp` | OpenGL 3.3 renderer: RSX vertex/fragment programs → GLSL, textures, blending |
 | `runtime/rsx_vk.cpp`, `rsx_vk_spirv.cpp` | Vulkan renderer (`F1CE_RENDERER=vulkan`) |
 | `runtime/rsx_common.cpp`, `rsx_draw_shared.inl` | shared by both renderers: registers, microcode translators, hashes, index lists, vertex regions, render-target bookkeeping |
@@ -355,6 +356,12 @@ are kept on a Deck too.
 | `F1CE_NO_LOG=1` | no `f1ce_recomp.log` (launcher: "No log file"); info lines are dropped before formatting, warnings and errors still go to the console |
 | `F1CE_PM_NATIVE=0` | runs the job manager policy module's functions as SPU code instead of their native versions (`runtime/spu_pm.cpp`) |
 | `F1CE_GEOM_QUEUE_X=<1-6>` | room of the frame job queues w0 / w1 / w2, times the game's (default 4; the w0 job descriptor pool gets 16x; 1 = the game's own buffers, which car LOD 0 overflowed in a full field and when leaving the director replay: freezes, `runtime/hle_geom.cpp`) |
+| `F1CE_GFX_MAIN_EXTRA_MB=<0-160>` | more room for the game's mapped-main surface heap (default 128 on top of its 70 MB; `runtime/hle_gfxmem.cpp`). Full heaps hung or crashed the second race load of season packs with big car textures |
+| `F1CE_GFX_SPILL=0`, `F1CE_GFX_RESERVE_MB=<0-64>` | textures and vertex/index buffers that would leave their heap (VRAM or mapped main) with less than the reserve (default 32 MB) free are taken from the other heap; `=0` turns that off |
+| `F1CE_GFX_CMDLIST_X=<1-4>` | room of the game's two frame command lists, times its 5.2 MB each (default 3; put in the extra graphics memory, `runtime/hle_gfxmem.cpp`). The lists have no overflow handler: an F1TV replay with car LOD 0 and a season pack overran 5.2 MB and crashed |
+| `F1CE_GFXMEM_LOG=1` | logs the free bytes of both graphics heaps every 2 s and the bytes each caller asked for (test aids: `F1CE_GFX_HOLD_MAIN_MB`, `F1CE_GFX_HOLD_LOCAL_MB`, `F1CE_GFX_SPILL_TEST=1`, `F1CE_GFX_SPILL_SITES=<mask>`, `F1CE_GFXMEM_TRACE=1`) |
+| `F1CE_GEOM_FRAMEBUF_MB=<4-32>` | size of each of the two frame lists' data buffers (default 16; the game's are 4 MB in its data with no end check: car LOD 0 + a season pack filled one, an F1TV replay overran it onto the list index and crashed; `runtime/hle_geom.cpp`) |
+| `F1CE_GEOM_POOL_LOG=1` | logs every 5 s the highest fill of the game's per-frame bump pools (set up by 0x54FEF0) and of the w1 / w2 / w0 job queues, and the frame list data buffer's PPU allocations (`runtime/hle_geom.cpp`), to find which buffer a heavy scene runs out of |
 | `F1CE_GEOM_HLE=0` | the geometry jobs of workloads w1 / w2 run through the SPURS job manager again (default: taken from their queues by the SPU workers and run without it, `runtime/hle_geom.cpp`, GEOMETRY_JOB.md) |
 | `F1CE_GEOM_NJ=0` | no native geometry job: the job's own transform and cull run (default: computed natively for the common mesh pieces, `runtime/geom_native_job.cpp`; `=2` also runs every 16th job twice and compares the outputs) |
 | `F1CE_GEOM_SK=0` | skinned mesh pieces (drivers, pit crew) run the job's own command handlers (default: native skinning, vertex decode and output, `runtime/geom_skin_job.cpp`; `F1CE_GEOM_SK_CHECK=1` compares every native handler with the SPU one) |

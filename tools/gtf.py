@@ -163,9 +163,10 @@ def from_dds(t: Gtf, dds: bytes) -> bytes:
     return bytes(out)
 
 
-def build_from_dds(dds: bytes, remap=0xAAE4) -> bytes:
+def build_from_dds(dds: bytes, remap=0xAAE4, limit=0) -> bytes:
     """A new GTF from any DXT1/DXT3/DXT5 or 32-bit A8R8G8B8 DDS (2D, any size and mip count): the free-size
-    import. A8R8G8B8 is stored swizzled (0x85) as the game's own textures are. remap: the original's channel remap."""
+    import. A8R8G8B8 is stored swizzled (0x85) as the game's own textures are. remap: the original's channel remap.
+    limit: the levels with a side over it are left out (a DDS without them raises ValueError; 0: all kept)."""
     if dds[:4] != b'DDS ':
         raise ValueError('not a DDS file')
     h, w = struct.unpack_from('<II', dds, 12)
@@ -182,13 +183,18 @@ def build_from_dds(dds: bytes, remap=0xAAE4) -> bytes:
         fmt = 0x85
     else:
         raise ValueError('DDS must be DXT1, DXT3, DXT5 or 32-bit A8R8G8B8 (BGRA)')
+    p = 128
+    while limit and max(w, h) > limit:
+        if mips == 1:
+            raise ValueError(f'DDS is {w}x{h}, over {limit}x{limit}, and has no smaller mip levels')
+        p += w * h * 4 if fmt == 0x85 else max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * (8 if fmt == 0x86 else 16)
+        w, h, mips = max(1, w // 2), max(1, h // 2), mips - 1
     hdr = bytearray(b'P' * 0x80)       # the game's converter pads the header with 'P', the data with 0xEE
     struct.pack_into('>BBBBIHHHBBII', hdr, 24, fmt, mips, 2, 0, remap, w, h, 1, 0, 0, 0, 0)
     t = Gtf(struct.pack('>IIIIII', 0x00090701, 0, 1, 0, 0x80, 0) + bytes(hdr[24:]))
     levels = t.level_sizes()
     size = sum(n for _, _, n in levels)
     data = bytearray()
-    p = 128
     for lw, lh, n in levels:
         lvl = dds[p:p + n]
         if len(lvl) != n:
@@ -525,9 +531,9 @@ def mip_chain(w, h, rgba: bytes):
 
 
 def shrink(w, h, rgba: bytes, limit):
-    """(w, h, RGBA) halved until neither side is over limit (0: unchanged). The car textures of a season pack are
-    capped so (2026-12-12): the game's 256 MB of RSX memory holds every car of a race, and a 2007 pack of 2048x2048
-    textures filled it (the second race load hung or faulted)."""
+    """(w, h, RGBA) halved until neither side is over limit (0: unchanged). Season pack pictures are capped at 2048,
+    car pictures optionally at 1024 (pack.ini max_texture_size): every car of a race shares the game's 256 MB of RSX
+    memory (2026-12-12, a 2007 pack of 2048x2048 liveries: the second race load hung or faulted)."""
     while limit and max(w, h) > limit:
         w, h, rgba = half(w, h, rgba)
     return w, h, rgba

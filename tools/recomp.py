@@ -62,8 +62,10 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x5A9120: "lua_os_exit_hook", 0x5A566C: "lua_print_hook",
          0x58DE18: "lua_rawrunprotected_hook", 0x58DDA4: "lua_throw_hook",
          0x5A8EF0: "lua_os_getenv_hook", 0x585A54: "lua_pool_hook",   # hle_frontend.cpp
-         0x551FC4: "job_queue_hook", 0x54FEF0: "job_pool_hook",   # hle_geom.cpp: the frame job buffers get more room
-         0x1BFC14: "points_hook"}   # mods.cpp: championship points for a finishing position (season pack)
+         0x551FC4: "job_queue_hook", 0x54FEF0: "job_pool_hook", 0x54FF0C: "pool_reset_hook",   # hle_geom.cpp: the frame job buffers get more room
+         0x1BFC14: "points_hook",   # mods.cpp: championship points for a finishing position (season pack)
+         0x52D504: "gfx_pool_setup_hook", 0x4EEADC: "gfx_main_alloc_hook",   # hle_gfxmem.cpp: graphics memory
+         0x4EEC20: "gfx_local_alloc_hook"}
 # debug probes: runtime code called with the context before the instruction at that address
 PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cpp
           0x10E6F8: "engine_blowout_probe",  # scheduled failure sets engine power to zero
@@ -88,7 +90,11 @@ PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cp
           0x1F8220: "grid_entrants_probe",   # grid.cpp: Quick Race grid from the season pack
           0x334674: "prop_mount_probe",   # classic_race.cpp: pit crew props on a node the classic cars lack
           0xDDF10: "ai_skill_ddf10_probe", 0x1072A4: "ai_skill_setup_probe",   # ai_skill.cpp: AI driver ratings
-          0x107A48: "ai_skill_tick_probe"}
+          0x107A48: "ai_skill_tick_probe",
+          0x4EF4F0: "gfx_pool_counter_probe",   # hle_gfxmem.cpp: the main heap's seam guard and free bytes,
+          0x4EF8C8: "gfx_cmdlist_size_probe", 0x4EF8F4: "gfx_cmdlist_probe",   # bigger command lists
+          0x48ABC0: "frame_buf_reset_probe", 0x48A524: "frame_buf_reset_probe", 0x48AF0C: "frame_buf_reset_probe",
+          0x48ADAC: "frame_buf_used_probe"}   # hle_geom.cpp: the frame lists' data buffers
 # the job manager's waits: they only poll counters the SPUs write (0x5512B4: fn 0x55127C, the wait for every job of a
 # queue, 3% of the main thread's busy time spinning at 4 CPUs before it blocked too)
 SPIN_LOOPS = {0x551228, 0x5513BC, 0x5512B4}

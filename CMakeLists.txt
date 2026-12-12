@@ -89,6 +89,7 @@ set(RUNTIME_SOURCES
   runtime/hle_net.cpp
   runtime/hle_camera.cpp
   runtime/hle_gcm.cpp
+  runtime/hle_gfxmem.cpp
   runtime/hle_spurs.cpp
   runtime/hle_savedata.cpp
   runtime/spu.cpp

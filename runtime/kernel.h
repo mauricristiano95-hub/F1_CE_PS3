@@ -72,6 +72,10 @@ constexpr u32 MAIN_HEAP = 0x20000000;   // runtime-owned guest structures (HLE h
 constexpr u32 MAIN_HEAP_SIZE = 0x10000000;
 constexpr u32 USER_BASE = 0x30000000;   // sys_memory_allocate / mmapper
 constexpr u32 USER_SIZE = 0x10000000;
+// more main memory for the game's mapped-main surface heap (hle_gfxmem.cpp), in the hole between the ELF data and the
+// HLE heap: at 0x40000000 a texture streamed in from a file faulted in the loader (high pointer bits)
+constexpr u32 GFX_EXTRA = 0x14000000;
+constexpr u32 GFX_EXTRA_SIZE = 0x0A000000;
 constexpr u32 RSX_LOCAL = 0xC0000000;   // RSX local memory (256 MB)
 constexpr u32 RSX_LOCAL_SIZE = 0x10000000;
 constexpr u32 STACK_BASE = 0xD0000000;  // PPU thread stacks
@@ -82,7 +86,8 @@ inline bool readable(u32 addr, u32 size) {
     u64 a = addr, e = a + size;
     auto in = [&](u64 b, u64 n) { return a >= b && e <= b + n; };
     return in(0x00010000, 0x10000000 - 0x10000) || in(0x10000000, 0x02000000) || in(MAIN_HEAP, MAIN_HEAP_SIZE) ||
-           in(USER_BASE, USER_SIZE) || in(RSX_LOCAL, RSX_LOCAL_SIZE) || in(STACK_BASE, STACK_SIZE);
+           in(USER_BASE, USER_SIZE) || in(RSX_LOCAL, RSX_LOCAL_SIZE) || in(STACK_BASE, STACK_SIZE) ||
+           in(GFX_EXTRA, GFX_EXTRA_SIZE);
 }
 
 void init();
@@ -90,6 +95,7 @@ u32 alloc(u32 size, u32 align = 16);           // HLE heap
 u32 user_alloc(u32 size, u32 align = 0x10000);  // game memory (sys_memory_allocate)
 void user_free(u32 addr);
 u32 user_available();
+void commit_gfx_extra(u32 size);                // makes [GFX_EXTRA, GFX_EXTRA + size) usable (hle_gfxmem.cpp)
 u32 stack_alloc(u32 size);
 void stack_free(u32 addr);
 }  // namespace mem

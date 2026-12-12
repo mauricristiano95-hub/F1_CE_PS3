@@ -1231,7 +1231,9 @@ bool spu_pm_irq_leave(SPUThread& t) { return run_native(t, g_chk_irq_leave, g_fi
 // the list and reserved the next frame's entries within that gap (a host thread can lose the CPU there for a time
 // slice), the PM took the reserve's skip entries before the writers filled them and the frame's jobs were lost (the same
 // freeze). Without the w0 part a w0 job still appended in-order jobs after the compaction (1 freeze in 4 repro runs).
-// Bounded: a job whose end was not seen, or a PM that stays, cannot hang the game.
+// Bounded: a job whose end was not seen, or a PM that stays, cannot hang the game. The bound was 20 ms until
+// 2026-12-12: an F1TV replay frame (car LOD 0, season pack, 5.8 cores busy) had a geometry job running 104 ms; the reset
+// went ahead with 2 job managers inside and the next jobs read zeroed descriptors (SPU DMA to EA 0, fatal in hle_geom).
 u32 spurs_workers_on_queue(u32 q);   // hle_spurs.cpp
 static void wait_jobs(u32 q, u32 below, bool reset_next) {
     auto busy = [&] { return job_inflight(q, below) || (reset_next && spurs_workers_on_queue(q)); };
@@ -1243,10 +1245,10 @@ static void wait_jobs(u32 q, u32 below, bool reset_next) {
     u64 now = t0;
     for (int spins = 0; busy(); spins++) {
         now = time_usec();
-        if (now - t0 > 20000) {
+        if (now - t0 > 500000) {
             static std::atomic<int> warned{0};
             if (warned++ < 5)
-                LOG_W("pm: queue %08x still busy after 20 ms (taken jobs below %u: %d, job managers inside: %u); not waiting longer",
+                LOG_W("pm: queue %08x still busy after 500 ms (taken jobs below %u: %d, job managers inside: %u); not waiting longer",
                       q, below, job_inflight(q, below), spurs_workers_on_queue(q));
             break;
         }

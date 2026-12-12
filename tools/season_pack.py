@@ -144,9 +144,10 @@ Parts deleted from an edited model file stay as they were in the game, unless pa
 remove_deleted_parts=1 (the Content Manager's "Deleted parts" switch): then each part the file was exported with and
 no longer has gets an empty placeholder (sg.import_meshes remove_missing: drawn as nothing), so bolts and details can
 simply be deleted in Blender.
-Car pictures (CARS/ PNGs and the textures of new model materials) bigger than pack.ini [build] max_texture_size
-(default 1024, 0 = no limit) are halved until they fit: all the cars of a race share the game's 256 MB of RSX memory,
-and a pack of 2048x2048 liveries filled it (the second race load hung). A .dds is used as it is.
+Pictures bigger than 2048x2048 are halved until they fit (a .dds loses its top mip levels; one without mips is an
+error). Car pictures (CARS/ and the textures of new model materials) can be capped at 1024 instead: pack.ini [build]
+max_texture_size=1024 (the Content Manager's "Car textures" switch). All the cars of a race share the game's 256 MB of
+RSX memory, and a pack of 2048x2048 liveries can fill it (the second race load hangs).
 Season packs made before the specular maps were named get the roles and the _reflection.png files on their next build
 (and those made before 2026-11-30 the new masks of the liveries without a reflection map).
 """
@@ -1639,14 +1640,15 @@ def cmd_build(usrdir, pack, only=None):
         sheet_out = build_map_icons(game, pack, manifest, outputs)
     jobs = {}               # (pack path, format) -> encode_texture job
     placed = []             # (job key, group, archive, wad path, texture key or None for a standalone GTF)
-    # car pictures bigger than pack.ini [build] max_texture_size (default 1024, 0 = no limit) are halved down to it:
-    # every car of a race shares the game's 256 MB of RSX memory (gtf.shrink)
+    # pictures bigger than 2048 are halved down to it; car pictures down to pack.ini [build] max_texture_size (2048, or
+    # 1024: the Content Manager's "Car textures" switch): every car of a race shares the game's 256 MB of RSX memory
     try:
-        sg.MAX_TEXTURE = max(0, int(pack_option(pack, 'build', 'max_texture_size', '1024').strip() or 0))
+        car_limit = int(pack_option(pack, 'build', 'max_texture_size', '').strip() or sg.TEXTURE_CEILING)
     except ValueError:
-        sg.MAX_TEXTURE = 1024
-    if sg.MAX_TEXTURE:
-        print(f'car textures: at most {sg.MAX_TEXTURE}x{sg.MAX_TEXTURE} (pack.ini max_texture_size)')
+        car_limit = sg.TEXTURE_CEILING
+    sg.MAX_TEXTURE = car_limit if 0 < car_limit < sg.TEXTURE_CEILING else sg.TEXTURE_CEILING
+    print(f'car textures: at most {sg.MAX_TEXTURE}x{sg.MAX_TEXTURE}' +
+          (' (pack.ini max_texture_size)' if sg.MAX_TEXTURE < sg.TEXTURE_CEILING else ''))
     for rel, info in manifest['files'].items():
         if (info.get('alpha_of') or info.get('new_mask') or info.get('garage') or info.get('map_icon') or
                 (sheet_out and rel == MAP_ICON_SHEET[2]) or not selected(rel)):
@@ -1662,19 +1664,16 @@ def cmd_build(usrdir, pack, only=None):
         elif not src.exists() or (sha1(src) == info['sha1'] and not mask_changed):
             continue
         group = group_of(rel)
-        limit = sg.MAX_TEXTURE if Path(rel).parts[0] == 'CARS' else 0
+        limit = sg.MAX_TEXTURE if Path(rel).parts[0] == 'CARS' else sg.TEXTURE_CEILING
         size = ''
-        if limit and src.suffix == '.png':
-            w, h = struct.unpack('>II', src.read_bytes()[16:24])
+        if src.suffix in ('.png', '.dds'):
+            head = src.read_bytes()[:24]
+            w, h = struct.unpack('>II', head[16:24]) if src.suffix == '.png' else struct.unpack('<II', head[12:20])[::-1]
             if max(w, h) > limit:
                 nw, nh = w, h
                 while max(nw, nh) > limit:
                     nw, nh = max(1, nw // 2), max(1, nh // 2)
                 size = f' ({w}x{h} -> {nw}x{nh})'
-        elif limit and src.suffix == '.dds':
-            w, h = struct.unpack('<II', src.read_bytes()[12:20])[::-1]
-            if max(w, h) > limit:
-                size = f' ({w}x{h}: a .dds is used as it is, not shrunk)'
         for archive, path, key in info['targets']:
             if key is None:
                 like = gtf.Gtf(game.get(archive, path))
@@ -1859,7 +1858,8 @@ def build_tyre_makers(game, pack, generated, outputs):
                 if data is None and generated.get(rel) == sha1(src) and (pack / rel).exists():
                     data = (pack / rel).read_bytes()
                 if data is None:
-                    data = sg.texture_from_file(src, gtf.Gtf(game.get(archive, like)), flip=True)
+                    data = sg.texture_from_file(src, gtf.Gtf(game.get(archive, like)), flip=True,
+                                                limit=sg.TEXTURE_CEILING)
                 outputs[rel] = data
                 out[rel] = sha1(src)
         print(f'tyre maker {name}: {SIDEWALL_LEVELS} sidewall textures' +

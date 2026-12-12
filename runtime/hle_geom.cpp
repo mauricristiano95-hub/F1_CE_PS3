@@ -1010,10 +1010,103 @@ bool job_queue_hook(PPUContext& c) {   // 0x551FC4
     }
     return false;
 }
+// The frame lists' data buffers: two of 4 MB in the game's data (0x10415080 + list index << 22), handed out by the bump
+// allocator 0x48A91C (cursor [S], end [S+4], S = 0x10414E50; nothing checks the end) and reset when a frame's list is
+// started (0x48AA00, 0x48A43C, 0x48AE5C). A race with car LOD 0 and a season pack fills one to its end; an F1TV replay
+// went past it, over the list index at 0x10C15080 right after the second buffer: the next list pointer was garbage
+// (write at 0x20 in 0x5515D0, 2026-12-12). PROBES after each reset move them into two blocks of F1CE_GEOM_FRAMEBUF_MB
+// (default 16, 4-32) on the HLE heap; 0x48ADAC: the used bytes the frame end computes from the old base.
+namespace {
+constexpr u32 kFrameBufS = 0x10414E50, kFrameBufOld = 0x10415080, kListIndex = 0x10C15080;
+u32 frame_buf_size() {
+    static const u32 mb = getenv("F1CE_GEOM_FRAMEBUF_MB") ? std::clamp(atoi(getenv("F1CE_GEOM_FRAMEBUF_MB")), 4, 32) : 16;
+    return mb << 20;
+}
+u32 frame_buf(u32 index) {
+    static const u32 base = [] {
+        const u32 b = mem::alloc(2 * frame_buf_size(), 128);
+        LOG_I("geom: frame list data buffers %08x -> %08x, 2 x %u MB (was 2 x 4 MB)", kFrameBufOld, b, frame_buf_size() >> 20);
+        return b;
+    }();
+    return base + (index & 1) * frame_buf_size();
+}
+}  // namespace
+void frame_buf_reset_probe(PPUContext&) {   // 0x48ABC0, 0x48A524, 0x48AF0C: [S], [S+4] and the list index are set
+    if (frame_buf_size() == 0x400000) return;
+    const u32 index = ld32(kListIndex), start = kFrameBufOld + ((index & 1) << 22);
+    if (ld32(kFrameBufS) != start || ld32(kFrameBufS + 4) != start + 0x400000) {
+        static int warned = 0;
+        if (warned++ < 5) LOG_W("geom: frame list buffer not moved ([S] %08x, end %08x, index %u)", ld32(kFrameBufS), ld32(kFrameBufS + 4), index);
+        return;
+    }
+    st32(kFrameBufS, frame_buf(index));
+    st32(kFrameBufS + 4, frame_buf(index) + frame_buf_size());
+}
+void frame_buf_used_probe(PPUContext& c) {   // 0x48ADAC: r9 = [S] - (old base + index << 22), the frame's used bytes
+    if (frame_buf_size() == 0x400000) return;
+    c.r[9] = (u32)(ld32(kFrameBufS) - frame_buf((u32)c.r[29]));
+    static const bool log = getenv("F1CE_GEOM_POOL_LOG") != nullptr;
+    static u32 peak = 0;
+    static u64 next = 0;
+    peak = std::max(peak, (u32)c.r[9]);
+    if (log && time_usec() >= next) {
+        next = time_usec() + 5000000;
+        LOG_I("geom pools: frame list data buffer, PPU allocations peak %u KB of %u KB", peak >> 10, frame_buf_size() >> 10);
+    }
+}
+
+// F1CE_GEOM_POOL_LOG=1: the fill of the bump pools made by 0x54FEF0 (obj: +0 size, +4 base, +8 cursor), measured when
+// 0x54FF0C resets one (the frame job pools once per frame), and of the job queues (+0x0C capacity, +0x10 top); the
+// highest of each is logged every 5 s. To find which frame buffer a heavy scene (car LOD 0, season packs) overruns.
+namespace {
+const bool g_pool_log = getenv("F1CE_GEOM_POOL_LOG") != nullptr;
+struct PoolFill { u32 obj, size, peak; };
+std::mutex g_pool_mutex;
+std::vector<PoolFill> g_pools;
+u32 g_queue_peak[3];
+void pool_log() {
+    static u64 next = 0;
+    const u64 now = time_usec();
+    if (now < next) return;
+    next = now + 5000000;
+    std::string t;
+    char b[96];
+    for (const PoolFill& p : g_pools)
+        if (p.peak && p.size >= 0x1000) {
+            snprintf(b, sizeof(b), " %08x %u/%u KB (%u%%)", p.obj, p.peak >> 10, p.size >> 10, (u32)(100ull * p.peak / p.size));
+            t += b;
+        }
+    const u32 qs[3] = {g_geom_queue[0], g_geom_queue[1], g_w0_queue};
+    for (int i = 0; i < 3; i++) {
+        snprintf(b, sizeof(b), " q%d %x/%x", i, g_queue_peak[i], ld32(qs[i] + 0x0C));
+        t += b;
+    }
+    LOG_I("geom pools: peak fill%s", t.c_str());
+}
+}  // namespace
 bool job_pool_hook(PPUContext& c) {   // 0x54FEF0
-    if (g_queue_x == 1 || (u32)c.r[4] != 0x103F0D80 || (u32)c.r[5] != 0x20000) return false;
-    c.r[4] = bigger_block(3, "w0 job descriptors", 0x103F0D80, 0x20000, 0x200000);
-    c.r[5] = 0x200000;
+    if (g_queue_x != 1 && (u32)c.r[4] == 0x103F0D80 && (u32)c.r[5] == 0x20000) {
+        c.r[4] = bigger_block(3, "w0 job descriptors", 0x103F0D80, 0x20000, 0x200000);
+        c.r[5] = 0x200000;
+    }
+    if (g_pool_log) {
+        std::lock_guard lk(g_pool_mutex);
+        const u32 obj = (u32)c.r[3];
+        auto it = std::find_if(g_pools.begin(), g_pools.end(), [obj](const PoolFill& p) { return p.obj == obj; });
+        if (it == g_pools.end()) g_pools.push_back({obj, (u32)c.r[5], 0});
+        else it->size = (u32)c.r[5];
+    }
+    return false;
+}
+bool pool_reset_hook(PPUContext& c) {   // 0x54FF0C
+    if (!g_pool_log) return false;
+    std::lock_guard lk(g_pool_mutex);
+    const u32 obj = (u32)c.r[3], used = ld32(obj + 8) - ld32(obj + 4);
+    for (PoolFill& p : g_pools)
+        if (p.obj == obj) p.peak = std::max(p.peak, used);
+    const u32 qs[3] = {g_geom_queue[0], g_geom_queue[1], g_w0_queue};
+    for (int i = 0; i < 3; i++) g_queue_peak[i] = std::max(g_queue_peak[i], ld32(qs[i] + 0x10));
+    pool_log();
     return false;
 }
 
