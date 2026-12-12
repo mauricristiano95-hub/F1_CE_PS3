@@ -61,7 +61,7 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x4C6280: "engine_snd_hook",   # hle_misc.cpp: a car's engine sound (grain engine inputs and update)
          0x5A9120: "lua_os_exit_hook", 0x5A566C: "lua_print_hook",
          0x58DE18: "lua_rawrunprotected_hook", 0x58DDA4: "lua_throw_hook",
-         0x5A8EF0: "lua_os_getenv_hook",   # hle_frontend.cpp
+         0x5A8EF0: "lua_os_getenv_hook", 0x585A54: "lua_pool_hook",   # hle_frontend.cpp
          0x551FC4: "job_queue_hook", 0x54FEF0: "job_pool_hook",   # hle_geom.cpp: the frame job buffers get more room
          0x1BFC14: "points_hook"}   # mods.cpp: championship points for a finishing position (season pack)
 # debug probes: runtime code called with the context before the instruction at that address

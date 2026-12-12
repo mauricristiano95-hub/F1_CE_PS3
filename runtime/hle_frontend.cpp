@@ -1074,3 +1074,18 @@ bool lua_print_hook(PPUContext& c) {
     c.r[3] = 0;
     return true;
 }
+
+// 0x585A54(size, align): Lua fixed-pool allocator init.
+// When resuming a mid-race Championship/Season save directly from the Main Menu (0x24D870),
+// both the Main Menu Lua VM (including kPatch) and the in-game HUD/Pause Lua VM share this
+// fixed pool. Stock 2.0-2.5 MB can run out of memory on heavier tracks (e.g. Silverstone,
+// Nurburgring), causing luaM_realloc_ (0x586BA8) to return NULL -> memcpy (0x4DD724) fault.
+bool lua_pool_hook(PPUContext& c) {
+    if (g_online_image) return false;
+    const u32 sz = (u32)c.r[3];
+    if (sz > 0 && sz < 0x500000u) {
+        c.r[3] = 0x500000u;
+        LOG_I("frontend: expanded Lua memory pool 0x%x -> 0x500000", sz);
+    }
+    return false;
+}
