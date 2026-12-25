@@ -42,6 +42,7 @@
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
+#include "photo.h"
 
 bool replay_director_on() {
     static const bool on = !g_online_image && getenv("F1CE_REPLAY_DIRECTOR") && atoi(getenv("F1CE_REPLAY_DIRECTOR")) != 0;
@@ -414,6 +415,11 @@ void read_director_buttons(u16& d1, u16& d2) {
 void handle_input(const Replay& r) {
     u16 d1 = 0, d2 = 0;
     read_director_buttons(d1, d2);
+    if (photo::replay_latch(d1 | d2)) {   // the button that left Photo Mode is not one for the replay
+        g.prev1 = d1;
+        g.prev2 = d2;
+        return;
+    }
     auto pressed1 = [&](u16 b) { return (d1 & b) && !(g.prev1 & b); };
     auto pressed2 = [&](u16 b) { return (d2 & b) && !(g.prev2 & b); };
     bool any = false;
@@ -547,6 +553,10 @@ void update_bar(const Replay& r) {
 // main loop 0x2494a4, before its tests of the frame's tick count (r31): 0x249504 on entry, 0x249654 for each next
 // frame, so once per frame on the main thread
 void replay_ticks_probe(PPUContext& c) {
+    if (photo::ticks(c)) {   // Photo Mode has the frame (hle_photo.cpp)
+        g.last_frame = g_alive = time_usec();
+        return;
+    }
     if (!replay_director_on()) {
         if (!log_on()) return;
         const Replay r = find_replay();
@@ -692,14 +702,23 @@ int replay_standard_camera() {
 }
 
 // the audio mixer (hle_misc.cpp): the output fades to silence while a replay is paused or seeking
-bool replay_audio_muted() { return g_mute.load(std::memory_order_relaxed) && alive(); }
+bool replay_audio_muted() { return photo::active() || (g_mute.load(std::memory_order_relaxed) && alive()); }
 
 // hle_camera.cpp: the cameras' per-frame shakes rest while the replay is paused (they would go on without ticks)
-bool replay_paused() { return replay_director_on() && alive() && g.paused && !g.menu && !g.seek_left; }
+bool replay_paused() { return photo::active() || (replay_director_on() && alive() && g.paused && !g.menu && !g.seek_left); }
+
+// hle_photo.cpp
+bool replay_or_tv() { return find_replay().playing || recent_tv_world() != 0; }
+std::string photo_car_name(u32 entity) {   // its team
+    std::string team;
+    if (const u32 t = ld32(entity + 4); mem::readable(t, 0x10)) printable(ld32(t + 0xC), &team);
+    return team;
+}
 
 namespace {
 // how fast the per-frame effects run while a replay plays: the director's speed, 0 while paused, else 1
 double effects_rate() {
+    if (photo::active()) return 0;
     if (!replay_director_on() || !alive() || g.menu || g.seek_left) return 1;
     return g.paused ? 0 : kSpeeds[g.speed];
 }

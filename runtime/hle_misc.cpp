@@ -3,6 +3,7 @@
 #include "kernel.h"
 #include "lv2_fs.h"
 #include "overlay.h"
+#include "photo.h"
 #include "rsx.h"
 
 #include <algorithm>
@@ -36,6 +37,7 @@ HLE_FUNC(cellPadGetData) {
     if (port != 0) { st32(p, 0); RET(CELL_OK); }
     host::PadState s = host::pad_state();
     if (overlay::input_captured()) s = {};   // a system dialog (overlay.h) has the pad
+    if (!g_online_image) photo::pad_filter(s);
     if (!g_online_image) replay_pad_filter(s);
     if (!g_online_image) mfd_pad_filter(s);
     if (!g_online_image) quick_race_overrides(s.digital1, s.lx, s.ly);   // (EBOOT addresses)

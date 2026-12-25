@@ -22,6 +22,7 @@
 
 #include "host.h"
 #include "kernel.h"
+#include "photo.h"
 
 void replay_wheel_filter(u32& buttons);   // hle_replay.cpp (F1CE_REPLAY_DIRECTOR)
 bool mfd_wheel_dpad_active();             // hle_mfd.cpp (F1CE_ONTRACK_MFD)
@@ -74,6 +75,7 @@ void make_report(u8* r) {
     memset(r, 0, 16);
     static const s8 hat_of[16] = {8, 0, 4, 8, 6, 7, 5, 6, 2, 1, 3, 2, 8, 0, 4, 8};   // index: up|down<<1|left<<2|right<<3
     u32 b = w.buttons;
+    if (!g_online_image) photo::wheel_filter(b);
     if (!g_online_image) ::replay_wheel_filter(b);
     if (!g_online_image && ::mfd_wheel_dpad_active())
         b &= ~(host::WBTN_UP | host::WBTN_DOWN | host::WBTN_LEFT | host::WBTN_RIGHT);

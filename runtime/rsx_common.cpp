@@ -7,6 +7,7 @@
 #endif
 #include "rsx_common.h"
 #include "kernel.h"
+#include "photo.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1602,6 +1603,68 @@ const char* present_glsl() {
             " float lb = luma(b);\n"
             " o = vec4(gam(lb < lmin || lb > lmax ? a : b), 1.0);\n"
             "}\n";
+}
+
+
+// Photo Mode. The average is taken of linear light, and of more of it than the display buffer holds: white is spread up
+// to 6.7 (undone by the look's shader), so that lamps and glints streak as the bright things they are. An image that did
+// not move comes back as it was.
+// Accumulation: u_c[0] = the picture's shift (texture coordinates), 1 = a sample (else a live frame, drawn smoothly);
+// u_c[1] = the target's area
+const char* photo_acc_glsl() {
+    return
+        "void main() {\n"
+        " vec2 uv = (gl_FragCoord.xy - u_c[1].xy) / u_c[1].zw, sz = vec2(textureSize(u_src, 0));\n"
+        " if (u_c[0].z > 0.5) uv = (floor((uv + u_c[0].xy) * sz) + 0.5) / sz;\n"   // (no texelFetch: OpenGL's sRGB surfaces would be decoded)
+        " vec3 c = textureLod(u_src, uv, 0.0).rgb;\n"
+        " c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));\n"
+        " o = vec4(c / (1.0 - 0.85 * c), 1.0);\n"
+        "}\n";
+}
+// The look (photo::Look): u_c[0] = mip level, -, 1 / size of that level; u_c[1] = the picture's area in the target (w < 0:
+// its y runs against the image's); u_c[2] = sharpness, contrast, saturation, vignette; u_c[3] = lift, grain; u_c[4] = gain;
+// u_c[5] = gamma, aspect ratio
+const char* photo_out_glsl() {
+    return
+        "vec3 dev(vec2 uv) {\n"   // a point of the average as a display value
+        " vec3 c = textureLod(u_src, uv, u_c[0].x).rgb * u_c[4].rgb;\n"
+        " c = clamp(c / (1.0 + 0.85 * c), 0.0, 1.0);\n"
+        " return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));\n"
+        "}\n"
+        "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
+        "float noise(vec2 p) {\n"
+        " vec2 i = floor(p), f = fract(p);\n"
+        " f = f * f * (3.0 - 2.0 * f);\n"
+        " return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y) - 0.5;\n"
+        "}\n"
+        "void main() {\n"
+        " vec2 uv = (gl_FragCoord.xy - u_c[1].xy) / u_c[1].zw, r = u_c[0].zw;\n"
+        " vec3 c = dev(uv);\n"
+        " if (u_c[2].x > 0.0) {\n"
+        "  vec3 n = (dev(uv + vec2(r.x, 0.0)) + dev(uv - vec2(r.x, 0.0)) + dev(uv + vec2(0.0, r.y)) + dev(uv - vec2(0.0, r.y))) * 0.25;\n"
+        "  c = clamp(c + clamp((c - n) * 2.5 * u_c[2].x, vec3(-0.2), vec3(0.2)), 0.0, 1.0);\n"
+        " }\n"
+        " c = c + u_c[3].rgb * (1.0 - c);\n"
+        " c = pow(c, 1.0 / u_c[5].rgb);\n"
+        " float k = u_c[2].y - 1.0;\n"   // contrast: an S curve, straight lines below 1
+        " if (k > 0.0) c = (mix(c, c * c * (3.0 - 2.0 * c), min(k * 1.5, 1.0)) - 0.5) * (1.0 + max(k - 0.667, 0.0)) + 0.5;\n"
+        " else c = (c - 0.5) * (1.0 + k) + 0.5;\n"
+        " float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+        " c = mix(vec3(l), c, u_c[2].z);\n"
+        " c *= 1.0 - 0.85 * u_c[2].w * smoothstep(0.35, 1.0, length(uv * 2.0 - 1.0) * 0.7071);\n"
+        " if (u_c[3].w > 0.0) {\n"   // grain, of the same size on screen and in a saved picture of any resolution
+        "  vec2 g = uv * vec2(u_c[5].w, 1.0);\n"
+        "  c += (noise(g * 700.0) + 0.6 * noise(g * 380.0 + 17.0)) * 0.28 * u_c[3].w * (1.0 - 0.6 * clamp(l, 0.0, 1.0));\n"
+        " }\n"
+        " o = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / u_gamma)), 1.0);\n"
+        "}\n";
+}
+void photo_look_consts(PhotoConsts& c, float aspect) {
+    const photo::Look l = photo::look();
+    c.a[0] = l.sharpen; c.a[1] = l.contrast; c.a[2] = l.saturation; c.a[3] = l.vignette;
+    for (int i = 0; i < 3; i++) { c.lift[i] = l.lift[i]; c.gain[i] = l.gain[i]; c.gma[i] = l.gamma[i]; }
+    c.lift[3] = l.grain;
+    c.gma[3] = aspect;
 }
 
 // ------------------------------------------------------------------ 2D engine, the parts on guest memory

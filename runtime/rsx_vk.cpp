@@ -22,6 +22,7 @@
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
+#include "photo.h"
 #include "rsx.h"
 #include "rsx_common.h"
 #include "write_watch.h"
@@ -2459,6 +2460,7 @@ void draw(bool indexed) {
     }
     static const u64 skip_fp = getenv("F1CE_SKIP_FP") ? strtoull(getenv("F1CE_SKIP_FP"), nullptr, 16) : 0;   // debug: one program's draws left out
     if ((skip_fp && (p->fh & 0xFFFFFFFFFFFFull) == skip_fp) || gfx_skip_program(p->fh, reg(0x0310) & 1)) return;   // (hle_gfxopts.cpp)
+    if (photo::hide_draw(target->offset, reg(0x0310) & 1, reg(0x0A74) & 1)) return;
     if (g_draw_prof) {
         const u64 lab = 1ull << 63 | (u64)(p->vs_id & 0x7FFF) << 48 | (p->fh & 0xFFFFFFFFFFFFull);
         Slot& sl = g_slots[g_slot];
@@ -3127,6 +3129,159 @@ void present_blit(Surface* s, u32 index) {
     image_barrier(g_cb, g_swap_img[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 
+// ---- Photo Mode (photo.h): the frames of a multiple exposure are averaged in g_photo_img (half floats, stored bottom-up as
+// the surfaces, up to twice the internal resolution: the samples are shifted under a pixel), which is shown and saved
+Img* g_photo_img = nullptr;
+u32 g_photo_have = 0;        // samples in it
+bool g_photo_mips = false;   // its smaller levels are up to date
+struct PhotoPc { PhotoConsts c; int slot; float gamma; };
+
+// a full-target pass of one of the shaders; alpha < 0: no blending, else the weight of what is drawn
+void photo_draw(VkImageView view, VkImageLayout layout, u32 w, u32 h, VkFormat fmt, const char* glsl, const float area[4], const PhotoPc& pc, float alpha) {
+    static std::map<std::pair<const char*, VkFormat>, VkPipeline> pipes;
+    VkPipeline& pipe = pipes[{glsl, fmt}];
+    if (!pipe) {
+        const std::string vs =
+            "#version 450 core\nvoid main() { vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+        const std::string fs = std::string(
+            "#version 450 core\n#extension GL_EXT_nonuniform_qualifier : require\n"
+            "layout(set = 1, binding = 0) uniform sampler2D g_tex[];\n"
+            "layout(push_constant) uniform PC { vec4 u_c[6]; int u_slot; float u_gamma; };\n"
+            "layout(location = 0) out vec4 o;\n"
+            "#define u_src g_tex[u_slot]\n") + glsl;
+        pipe = make_pipeline(shader_module(0, vs), shader_module(1, fs), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, fmt, VK_FORMAT_UNDEFINED);
+        if (!pipe) fatal("photo mode pipeline");
+    }
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = view;
+    ca.imageLayout = layout;
+    ca.loadOp = alpha < 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue.color = {{0, 0, 0, 1}};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {w, h}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(g_cb, &ri);
+    VkViewport vp{area[0], area[1], area[2], area[3], 0, 1};
+    VkRect2D sc{{0, 0}, {w, h}};
+    vkCmdSetViewportWithCount(g_cb, 1, &vp);
+    vkCmdSetScissorWithCount(g_cb, 1, &sc);
+    vkCmdSetCullMode(g_cb, VK_CULL_MODE_NONE);
+    vkCmdSetFrontFace(g_cb, VK_FRONT_FACE_CLOCKWISE);
+    vkCmdSetPrimitiveTopology(g_cb, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+    vkCmdSetPrimitiveRestartEnable(g_cb, VK_FALSE);
+    vkCmdSetDepthTestEnable(g_cb, VK_FALSE);
+    vkCmdSetDepthWriteEnable(g_cb, VK_FALSE);
+    vkCmdSetDepthCompareOp(g_cb, VK_COMPARE_OP_ALWAYS);
+    const float bc[4] = {alpha, alpha, alpha, alpha};
+    vkCmdSetBlendConstants(g_cb, bc);
+    const VkBool32 on = alpha >= 0;
+    vkCmdSetColorBlendEnableEXT(g_cb, 0, 1, &on);
+    VkColorBlendEquationEXT e{VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_OP_ADD,
+                              VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_OP_ADD};
+    vkCmdSetColorBlendEquationEXT(g_cb, 0, 1, &e);
+    VkColorComponentFlags m = 0xF;
+    vkCmdSetColorWriteMaskEXT(g_cb, 0, 1, &m);
+    vkCmdSetAlphaToCoverageEnableEXT(g_cb, VK_FALSE);
+    vkCmdSetRasterizationSamplesEXT(g_cb, VK_SAMPLE_COUNT_1_BIT);
+    vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdPushConstants(g_cb, g_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(g_cb, 3, 1, 0, 0);
+    vkCmdEndRendering(g_cb);
+    memory_barrier(g_cb);
+    g_dyn.valid = false;
+    g_dyn.pipe = 0;
+}
+
+// the frame of this flip goes into the average
+void photo_accumulate(Surface* s) {
+    const photo::Frame& f = photo::frame();
+    if (f.state == photo::Frame::OFF || !s) {
+        if (g_photo_img) destroy_image(g_photo_img);
+        g_photo_img = nullptr;
+        g_photo_have = 0;
+        return;
+    }
+    const u32 pw = scaled(s->width, s->scale_x), ph = scaled(s->height, s->scale_y), up = ph <= 1080 ? 2 : 1;
+    if (!g_photo_img || g_photo_img->w != pw * up || g_photo_img->h != ph * up) {
+        if (g_photo_img) destroy_image(g_photo_img);
+        g_photo_img = make_image(pw * up, ph * up, ilog2(std::max(pw, ph) * up) + 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        g_photo_have = 0;
+        LOG_I("photo: exposing %ux%u from %ux%u", pw * up, ph * up, pw, ph);
+        if (f.state != photo::Frame::LIVE) photo::lost();
+    }
+    if (f.state == photo::Frame::HOLD && g_photo_have) return;
+    const bool sample = f.state == photo::Frame::SAMPLE && g_photo_have;
+    const float area[4] = {0, 0, (float)g_photo_img->w, (float)g_photo_img->h};
+    PhotoPc pc{};
+    pc.c.p[0] = f.jx / pw;
+    pc.c.p[1] = f.jy / ph;
+    pc.c.p[2] = sample ? 1.0f : 0.0f;
+    pc.c.win[2] = area[2];
+    pc.c.win[3] = area[3];
+    pc.gamma = 1;
+    memory_barrier(g_cb);
+    pc.slot = (int)tex_slot(s->tex, 0);
+    photo_draw(g_photo_img->att, VK_IMAGE_LAYOUT_GENERAL, g_photo_img->w, g_photo_img->h, g_photo_img->fmt, photo_acc_glsl(), area, pc,
+               sample ? 1.0f / (g_photo_have + 1) : -1.0f);
+    g_photo_have = sample ? g_photo_have + 1 : 1;
+    g_photo_mips = false;
+}
+
+// the average with its look, to the window or (index ~0) to a picture that is saved
+void photo_present(Surface& s, u32 index) {
+    const u32 aw = g_photo_img->w, ah = g_photo_img->h;
+    const float aspect = (float)present_aspect(s.width, s.height);
+    PhotoPc pc{};
+    photo_look_consts(pc.c, aspect);
+    SamplerKey k{};
+    k.mag = k.min = VK_FILTER_LINEAR; k.mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    k.u = k.v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    k.max_lod = 15.0f;
+    pc.slot = (int)tex_slot(g_photo_img, get_sampler(k));
+    if (index == ~0u) {
+        const u32 w = (u32)std::lround(ah * aspect), h = ah;
+        Img* im = make_image(w, h, 1, COLOR_FMT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        const float area[4] = {0, 0, (float)w, (float)h};
+        pc.c.p[2] = 1.0f / aw; pc.c.p[3] = 1.0f / ah;
+        pc.c.win[1] = (float)h; pc.c.win[2] = (float)w; pc.c.win[3] = -(float)h;   // (top row first)
+        pc.gamma = 1;
+        photo_draw(im->att, VK_IMAGE_LAYOUT_GENERAL, w, h, COLOR_FMT, photo_out_glsl(), area, pc, -1);
+        std::vector<u32> px((size_t)w * h);
+        read_image(im, w, h, px.data());
+        destroy_image(im);
+        photo::captured(std::move(px), w, h);
+        return;
+    }
+    s32 rx, ry, rw, rh;
+    present_rect(s, (s32)g_swap_ext.width, (s32)g_swap_ext.height, &rx, &ry, &rw, &rh);
+    const float level = std::max(0.0f, std::log2(std::min((float)aw / (float)rw, (float)ah / (float)rh)));
+    if (level > 0 && !g_photo_mips) {
+        const u32 want = std::min((u32)g_photo_img->nlevels, (u32)std::ceil(level) + 1);
+        for (u32 l = 1; l < want; l++) {
+            VkImageBlit b{};
+            b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1};
+            b.srcOffsets[1] = {(s32)std::max(1u, aw >> (l - 1)), (s32)std::max(1u, ah >> (l - 1)), 1};
+            b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+            b.dstOffsets[1] = {(s32)std::max(1u, aw >> l), (s32)std::max(1u, ah >> l), 1};
+            vkCmdBlitImage(g_cb, g_photo_img->img, VK_IMAGE_LAYOUT_GENERAL, g_photo_img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+            memory_barrier(g_cb);
+        }
+        g_photo_mips = true;
+    }
+    const float q = std::exp2(std::floor(level)), area[4] = {(float)rx, (float)ry, (float)rw, (float)rh};
+    pc.c.p[0] = level;
+    pc.c.p[2] = q / aw; pc.c.p[3] = q / ah;
+    pc.c.win[0] = (float)rx; pc.c.win[1] = (float)(ry + rh); pc.c.win[2] = (float)rw; pc.c.win[3] = -(float)rh;
+    pc.gamma = gamma();
+    image_barrier(g_cb, g_swap_img[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    photo_draw(g_swap_view[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, g_swap_ext.width, g_swap_ext.height, g_swap_fmt.format, photo_out_glsl(), area, pc, -1);
+    image_barrier(g_cb, g_swap_img[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
 // System dialogs (overlay.h) blended over the swapchain image, pixel for pixel (after present_pass / present_blit)
 VkPipeline g_overlay_pipe = 0;
 Img* g_overlay_img = nullptr;
@@ -3503,7 +3658,7 @@ void create_objects() {
     }
     vkUpdateDescriptorSets(g_dev, 5, w, 0, nullptr);
 
-    VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40};   // (the presentation pass: + gamma)
+    VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 104};   // (Photo Mode's look; the presentation pass: 40)
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 2;
     pl.pSetLayouts = ls;
@@ -3801,6 +3956,8 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         for (u32 y = 0; y < ph; y++) memcpy(&fl[(size_t)y * pw], &px[(size_t)(ph - 1 - y) * pw], pw * 4);
         host::dump_frame(fl.data(), pw, ph);
     }
+    photo_accumulate(shown);
+    if (g_photo_img && photo::capture_due(photo::frame().state == photo::Frame::HOLD ? photo::frame().count : g_photo_have)) photo_present(*shown, ~0u);
     completed();
     zpass_resolve();
     for (auto& [k, sf] : g_surfaces)
@@ -3817,9 +3974,10 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
     u64 tp[6] = {ts};
     submit();
     tp[1] = time_usec();
-    if (acquire(&index, &sem)) {
+    if (!photo::skip_present() && acquire(&index, &sem)) {
         tp[2] = time_usec();
-        if (shown && (res_scaled() || fxaa_on() || gamma() != 1.0f)) present_pass(*shown, index);
+        if (g_photo_img) photo_present(*shown, index);
+        else if (shown && (res_scaled() || fxaa_on() || gamma() != 1.0f)) present_pass(*shown, index);
         else present_blit(shown, index);
         overlay_pass(index);
         memory_barrier(g_cb);   // the next frame's writes to the shown surface after the reads above

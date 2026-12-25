@@ -90,6 +90,7 @@ set(RUNTIME_SOURCES
   runtime/hle_career_suspend.cpp
   runtime/hle_discord.cpp
   runtime/hle_replay.cpp
+  runtime/hle_photo.cpp
   runtime/hle_rumble.cpp
   runtime/hle_aidrive.cpp
   runtime/hle_usbd.cpp

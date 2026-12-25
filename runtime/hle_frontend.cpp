@@ -24,6 +24,7 @@
 
 #include "host.h"
 #include "kernel.h"
+#include "photo.h"
 #include "rsx.h"
 
 namespace {
@@ -1941,6 +1942,32 @@ function G.careerRow(menu)
   end
 end
 
+-- PHOTO MODE (hle_photo.cpp), the second row of the race pause menus and the replay menu: known by their first row. The
+-- menu stays open under it; choosing a row locks a menu (mOutcomeSent), which is undone when Photo Mode has ended
+function G.photoRow(menu)
+  local items = menu.mMenuTextItems
+  local label = G.text({en = "PHOTO MODE", de = "FOTOMODUS", fr = "MODE PHOTO", it = "MODALITA FOTO", es = "MODO FOTO",
+                        fi = "VALOKUVATILA", pt = "MODO FOTO"})
+  if items == nil or (items[1] ~= "PAU_CONT" and items[1] ~= "PAU_CR") then
+    return
+  end
+  os.getenv("F1CE_PHOTO:menu")
+  if items[2] == label or menu.mMenuCallbackItems == nil or not os.getenv("F1CE_PHOTO:available") then
+    return
+  end
+  table.insert(items, 2, label)
+  table.insert(menu.mMenuCallbackItems, 2, function(self)
+    self.f1cePhoto = true
+    os.getenv("F1CE_PHOTO:enter")
+  end)
+  local more = {mMenuValidators = function() return true end, mMenuSelectableItems = true, mHelpText = "", mMenuOutcomeItems = false}
+  for name, value in pairs(more) do
+    if menu[name] ~= nil then
+      table.insert(menu[name], 2, value)
+    end
+  end
+end
+
 if gClassConfigMenu ~= nil and Q.settingsPatched ~= tostring(gClassConfigMenu) then
   Q.settingsPatched = tostring(gClassConfigMenu)
   local onActivate = gClassConfigMenu.onActivate
@@ -1967,7 +1994,27 @@ if gClassPauseMenu ~= nil and Q.pausePatched ~= tostring(gClassPauseMenu) then
     if not ok then
       print("F1CE: pause Display Settings rows failed: " .. tostring(err))
     end
+    ok, err = pcall(G.photoRow, self)
+    if not ok then
+      print("F1CE: Photo Mode row failed: " .. tostring(err))
+    end
     return onPauseActivate(self)
+  end
+  local onPauseRender, onPauseDeactivate = gClassPauseMenu.onPauseRender, gClassPauseMenu.onPauseDeactivate
+  if onPauseRender ~= nil then
+    gClassPauseMenu.onPauseRender = function(self, a, b)
+      if self.f1cePhoto and not os.getenv("F1CE_PHOTO:active") then
+        self.f1cePhoto = nil
+        self.mOutcomeSent = false
+      end
+      return onPauseRender(self, a, b)
+    end
+  end
+  if onPauseDeactivate ~= nil then
+    gClassPauseMenu.onPauseDeactivate = function(self, a, b)
+      os.getenv("F1CE_PHOTO:menu_closed")
+      return onPauseDeactivate(self, a, b)
+    end
   end
   print("F1CE: in-game settings rows installed (pause menu)")
 end
@@ -2171,6 +2218,7 @@ bool lua_os_getenv_hook(PPUContext& c) {
         }
     }
     else if (name == "F1CE_CLASSIC_RACES") value = classic_races;
+    else if (photo::lua(name, value)) {}
     else if (!ingame_setting(name, value, text) && !quick_start_getenv(name, value, text)) return false;
     if (!text.empty()) {
         static std::map<std::string, u32> copies;   // (the HLE heap has no free: one copy per distinct answer)

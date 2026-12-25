@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "kernel.h"
+#include "photo.h"
 #include "rsx.h"
 
 // Debug: F1CE_PHYS_SNAP=<s>,<car hex>: <s> seconds into the first 3D scene, that car object (0x1390 bytes) and its body
@@ -182,6 +183,7 @@ void car_log(u32 car);   // car_log.cpp: F1CE_CAR_LOG
 bool wheel_update_hook(PPUContext& c) {
     phys_snap(c);
     if (!g_online_image) car_log((u32)c.r[3]);
+    if (!g_online_image) photo::car_substep((u32)c.r[3]);
     if (g_in_tick) {
         const u32 car = (u32)c.r[3];
         auto it = std::find_if(g_shake.begin(), g_shake.end(), [&](const ShakeCar& s) { return s.car == car; });

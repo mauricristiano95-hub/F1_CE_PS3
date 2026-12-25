@@ -13,6 +13,7 @@
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
+#include "photo.h"
 #include "rsx.h"
 #include "rsx_common.h"
 #include "write_watch.h"
@@ -2599,7 +2600,7 @@ void draw(bool indexed) {
         if (ds && g_frame >= ds_frame && g_frame < ds_frame + ds_n) sleep_usec(ds_us);
     }
     u64 tdr = dt_usec();
-    if (!gfx_skip_program(p->fh, reg(0x0310) & 1))
+    if (!gfx_skip_program(p->fh, reg(0x0310) & 1) && !photo::hide_draw(target->offset, reg(0x0310) & 1, reg(0x0A74) & 1))
         glDrawElementsBaseVertex(mode, (GLsizei)idx_count, GL_UNSIGNED_INT, (const void*)idx_offset, g_vtx_gpu ? 0 : (GLint)vtx_shift - (GLint)min_v);
     if (g_idx_rebind) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_iheap.buf); g_idx_rebind = false; }
     g_prof.t_draw += dt_usec() - tdr;
@@ -3040,6 +3041,156 @@ bool present_pass(Surface& s, GLint ww, GLint wh) {
     return true;
 }
 
+// ---- Photo Mode (photo.h), as in rsx_vk.cpp: the frames of a multiple exposure are averaged in a half-float texture of up
+// to twice the internal resolution, which is shown and saved
+GLuint g_photo_tex = 0, g_photo_fbo = 0;
+u32 g_photo_w = 0, g_photo_h = 0, g_photo_have = 0;
+bool g_photo_mips = false;
+
+struct PhotoProg { GLuint prog = 0; GLint loc_c = -1, loc_g = -1; };
+void photo_draw(PhotoProg& p, const char* glsl, GLuint tex, GLuint fbo, const float area[4], const PhotoConsts& c, float gma, float alpha) {
+    if (!p.prog) {
+        const std::string vs =
+            "#version 330 core\n"
+            "void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+        const std::string fs = std::string(
+            "#version 330 core\n"
+            "uniform sampler2D u_src;\n"
+            "uniform vec4 u_c[6];\n"
+            "uniform vec4 u_g;     // x = display gamma\n"
+            "#define u_gamma u_g.x\n"
+            "out vec4 o;\n") + glsl;
+        const GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+        p.prog = glCreateProgram();
+        glAttachShader(p.prog, v);
+        glAttachShader(p.prog, f);
+        glLinkProgram(p.prog);
+        glDeleteShader(v);
+        glDeleteShader(f);
+        glUseProgram(p.prog);
+        glUniform1i(glGetUniformLocation(p.prog, "u_src"), 0);
+        p.loc_c = glGetUniformLocation(p.prog, "u_c");
+        p.loc_g = glGetUniformLocation(p.prog, "u_g");
+    }
+    active_unit(0);
+    bind_tex2d(tex);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (alpha >= 0) {
+        glEnable(GL_BLEND);
+        glBlendColor(alpha, alpha, alpha, alpha);
+        glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    } else {
+        glDisable(GL_BLEND);
+    }
+    srgb_write(false);
+    glViewport((GLint)area[0], (GLint)area[1], (GLsizei)area[2], (GLsizei)area[3]);
+    glUseProgram(p.prog);
+    glUniform4fv(p.loc_c, 6, c.p);
+    if (p.loc_g >= 0) glUniform4f(p.loc_g, gma, 0, 0, 0);
+    glBindVertexArray(g_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+    g_tgt_valid = g_state_valid = false;
+    g_cur_prog = p.prog;
+}
+
+// a texture with a framebuffer to draw it
+void photo_target(GLuint* tex, GLuint* fbo, u32 w, u32 h, GLenum internal, GLenum type) {
+    glGenTextures(1, tex);
+    active_unit(0);
+    bind_tex2d(*tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, type, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+    g_tgt_valid = false;
+}
+void photo_free(GLuint* tex, GLuint* fbo) {
+    if (*tex) delete_tex(tex);
+    if (*fbo) glDeleteFramebuffers(1, fbo);
+    *tex = *fbo = 0;
+    g_tgt_valid = false;
+}
+
+void photo_accumulate(Surface* s) {
+    const photo::Frame& f = photo::frame();
+    if (f.state == photo::Frame::OFF || !s) {
+        if (g_photo_tex) photo_free(&g_photo_tex, &g_photo_fbo);
+        g_photo_w = g_photo_h = g_photo_have = 0;
+        return;
+    }
+    const u32 pw = scaled(s->width, s->scale_x), ph = scaled(s->height, s->scale_y), up = ph <= 1080 ? 2 : 1;
+    if (!g_photo_tex || g_photo_w != pw * up || g_photo_h != ph * up) {
+        if (g_photo_tex) photo_free(&g_photo_tex, &g_photo_fbo);
+        g_photo_w = pw * up; g_photo_h = ph * up; g_photo_have = 0;
+        photo_target(&g_photo_tex, &g_photo_fbo, g_photo_w, g_photo_h, GL_RGBA16F, GL_HALF_FLOAT);
+        LOG_I("photo: exposing %ux%u from %ux%u", g_photo_w, g_photo_h, pw, ph);
+        if (f.state != photo::Frame::LIVE) photo::lost();
+    }
+    if (f.state == photo::Frame::HOLD && g_photo_have) return;
+    const bool sample = f.state == photo::Frame::SAMPLE && g_photo_have;
+    const float area[4] = {0, 0, (float)g_photo_w, (float)g_photo_h};
+    PhotoConsts c{};
+    c.p[0] = f.jx / pw;
+    c.p[1] = f.jy / ph;
+    c.p[2] = sample ? 1.0f : 0.0f;
+    c.win[2] = area[2];
+    c.win[3] = area[3];
+    static PhotoProg prog;
+    photo_draw(prog, photo_acc_glsl(), s->tex, g_photo_fbo, area, c, 1, sample ? 1.0f / (g_photo_have + 1) : -1.0f);
+    g_photo_have = sample ? g_photo_have + 1 : 1;
+    g_photo_mips = false;
+}
+
+// to the window, or saved
+void photo_present(Surface& s, GLint ww, GLint wh, bool save) {
+    static PhotoProg prog;
+    const float aspect = (float)present_aspect(s.width, s.height);
+    PhotoConsts c{};
+    photo_look_consts(c, aspect);
+    if (save) {
+        const u32 w = (u32)std::lround(g_photo_h * aspect), h = g_photo_h;
+        GLuint tex = 0, fbo = 0;
+        photo_target(&tex, &fbo, w, h, GL_RGBA8, GL_UNSIGNED_BYTE);
+        const float area[4] = {0, 0, (float)w, (float)h};
+        c.p[2] = 1.0f / g_photo_w; c.p[3] = 1.0f / g_photo_h;
+        c.win[1] = (float)h; c.win[2] = (float)w; c.win[3] = -(float)h;   // (top row first)
+        photo_draw(prog, photo_out_glsl(), g_photo_tex, fbo, area, c, 1, -1);
+        std::vector<u32> px((size_t)w * h);
+        glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE, px.data());
+        photo_free(&tex, &fbo);
+        photo::captured(std::move(px), w, h);
+        return;
+    }
+    GLint rx, ry, rw, rh;
+    present_rect(s, ww, wh, &rx, &ry, &rw, &rh);
+    const float level = std::max(0.0f, std::log2(std::min((float)g_photo_w / (float)rw, (float)g_photo_h / (float)rh)));
+    active_unit(0);
+    bind_tex2d(g_photo_tex);
+    if (level > 0 && !g_photo_mips && glGenerateMipmap) {
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        g_photo_mips = true;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);   // (the bars)
+    const float q = std::exp2(std::floor(level)), area[4] = {(float)rx, (float)ry, (float)rw, (float)rh};
+    c.p[0] = level;
+    c.p[2] = q / g_photo_w; c.p[3] = q / g_photo_h;
+    memcpy(c.win, area, sizeof area);
+    photo_draw(prog, photo_out_glsl(), g_photo_tex, 0, area, c, gamma(), -1);
+}
+
 // System dialogs (overlay.h) blended over the presented window, pixel for pixel
 void overlay_pass(GLint ww, GLint wh) {
     overlay::Image im;
@@ -3298,7 +3449,11 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0); g_tgt_valid = false;
     }
     auto it = g_surfaces.find(offset);
-    bool overlay_drawn = false;   // (before the window dump, so that it shows the dialogs)
+    photo_accumulate(it != g_surfaces.end() ? &it->second : nullptr);
+    if (g_photo_tex && photo::capture_due(photo::frame().state == photo::Frame::HOLD ? photo::frame().count : g_photo_have))
+        photo_present(it->second, ww, wh, true);
+    const bool present = !photo::skip_present();
+    bool overlay_drawn = !present;   // (before the window dump, so that it shows the dialogs)
     if (it != g_surfaces.end()) {
         Surface& s = it->second;
         // the vertex shader already maps RSX top-left window coords to GL (top row = top of image)
@@ -3306,7 +3461,9 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0); g_tgt_valid = false;
         srgb_write(false);
         const u32 pw = scaled(s.width, s.scale_x), ph = scaled(s.height, s.scale_y);
-        if (!((res_scaled() || fxaa_on() || gamma() != 1.0f) && present_pass(s, ww, wh))) {
+        if (g_photo_tex) {
+            if (present) photo_present(s, ww, wh, false);
+        } else if (!((res_scaled() || fxaa_on() || gamma() != 1.0f) && present_pass(s, ww, wh))) {
             GLint rx, ry, rw, rh;
             present_rect(s, ww, wh, &rx, &ry, &rw, &rh);
             if (rw != ww || rh != wh) {   // black bars around the image
@@ -3318,7 +3475,7 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
             }
             glBlitFramebuffer(0, 0, (GLint)pw, (GLint)ph, rx, ry, rx + rw, ry + rh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         }
-        overlay_pass(ww, wh);
+        if (present) overlay_pass(ww, wh);
         overlay_drawn = true;
         {   // debug: F1CE_DUMP_WINDOW=<n> saves the window (after presentation) every n-th frame as frame_w_<frame>_WxH.argb
             // (F1CE_DUMP_WINDOW_RANGE=<first>:<last> limits it to those frames; +<first>:<last> counts them from the
@@ -3363,7 +3520,7 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         if (sf.main_ea) { write_back_pending(&sf); write_back_start(&sf); }
     glBindFramebuffer(GL_FRAMEBUFFER, 0); g_tgt_valid = false;
     u64 ts = time_usec();
-    host::gl_swap();
+    if (present) host::gl_swap();
     g_prof.other += time_usec() - ts;
     {
         static u64 window_start = time_usec(), window_frames = 0;

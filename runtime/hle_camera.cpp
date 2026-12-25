@@ -49,6 +49,7 @@
 #include "../launcher/ini.h"
 #include "host.h"
 #include "kernel.h"
+#include "photo.h"
 
 void sub_0036F0E8(PPUContext& __restrict c);
 void sub_0036F79C(PPUContext& __restrict c);
@@ -344,7 +345,8 @@ bool playercam_update_hook(PPUContext& c) {
     static u32 std_pc = 0;
     static int std_id = -1;
     const u32 cur = ld32(pc + 0x80);
-    const int want = (list && cur < n && (s32)ld32(list) >= 17) ? replay_standard_camera() : -1;
+    // Photo Mode (hle_photo.cpp puts its own camera over the result): the chase camera, for the car as seen from outside
+    const int want = list && cur < n && photo::active() ? 0 : (list && cur < n && (s32)ld32(list) >= 17) ? replay_standard_camera() : -1;
     const u32 saved_id = want >= 0 ? ld32(list + cur * 4) : 0;
     if (want >= 0) st32(list + cur * 4, (u32)want);
     if (want >= 0 ? pc != std_pc || want != std_id : pc == std_pc) {   // chosen, or back to the replay's camera
@@ -367,7 +369,7 @@ bool playercam_update_hook(PPUContext& c) {
     const s32 id = (list && idx < n) ? (s32)ld32(list + idx * 4) : -1;
     if (want >= 0) st32(list + cur * 4, saved_id);
     const u32 ctl = ld32(pc + 0x14), car = ctl ? ld32(ctl + 0x24) : 0;
-    if (orbit_on() && out && car && set && id >= 0 && ld32(set + id * 0x40 + 0x3c) != 0) apply_orbit(out, car);
+    if (orbit_on() && !photo::active() && out && car && set && id >= 0 && ld32(set + id * 0x40 + 0x3c) != 0) apply_orbit(out, car);
     if (id == 4 && out && set) {
         g_cockpit_base = ldf(set + 4 * 0x40 + 0x20) * 360 / kPi;
         if (const float add = g_cockpit_add.load(std::memory_order_relaxed); add != 0)

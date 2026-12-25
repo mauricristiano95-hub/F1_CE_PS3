@@ -13,6 +13,7 @@
 #include <string>
 
 #include "kernel.h"
+#include "photo.h"
 #include "rsx.h"
 
 void sub_003FB310(PPUContext& __restrict c);
@@ -200,11 +201,13 @@ void note_display(u32 offset) {
     }
 }
 // The interface is the blended 2D work on the display buffer; the picture under it arrives there unblended.
-bool hud_draw(u32 offset, bool blend, bool depth_test) {
-    if (!blend || depth_test || !wide_frame()) return false;
+bool is_display(u32 offset) {
     for (u32 d : g_display)
         if (d == offset) return true;
     return false;
+}
+bool hud_draw(u32 offset, bool blend, bool depth_test) {
+    return blend && !depth_test && wide_frame() && is_display(offset);
 }
 void hud_rect(u32 pw, u32 ph, float* x, float* y, float* w, float* h) {
     *w = (float)pw; *h = (float)ph; *x = *y = 0;
@@ -242,8 +245,8 @@ bool camera_projection_hook(PPUContext& c) {
     const float aspect = std::bit_cast<float>(ld32(cam + 0x23C)), base = 16.0f / 9.0f;
     if (std::fabs(aspect - base) > 0.001f) return false;
     rsx::g_cameras++;
-    if (!rsx::wide_frame()) return false;
-    const float target = base * rsx::res_scale_x() / rsx::res_scale_y();
+    if (!rsx::wide_frame() && !photo::active()) return false;
+    const float target = rsx::wide_frame() ? base * rsx::res_scale_x() / rsx::res_scale_y() : aspect;
     const u32 fov = ld32(cam + 0x238), aspect_bits = ld32(cam + 0x23C), flags = ld32(cam + 0x234);
     if (target < base) st32(cam + 0x238, std::bit_cast<u32>(2 * std::atan(std::tan(std::bit_cast<float>(fov) / 2) * base / target)));
     st32(cam + 0x23C, std::bit_cast<u32>(target));
@@ -253,5 +256,6 @@ bool camera_projection_hook(PPUContext& c) {
     inside = false;
     st32(cam + 0x238, fov);
     st32(cam + 0x23C, aspect_bits);
+    photo::projection(cam + 0x2B0);   // Photo Mode's lens (hle_photo.cpp)
     return true;
 }
