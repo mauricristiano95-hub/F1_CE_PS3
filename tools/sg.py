@@ -1828,8 +1828,10 @@ def simple_car_parts(data: bytes, objects, lod, ref: bytes = None, log=print):
     model has no object named like a part of the model (sg.py obj names) and the model has carparts.<lod> (a car):
     it is a whole new car of that detail level. Each object goes under the moving node it names (SIMPLE_PARTS, or a
     node of that name in the lod branch: REAR_WING -> carparts.lod0.rwing, NOSE -> carparts.lod0.pitsnose.nose, so
-    it moves with it; the longest such name the object's name starts with, so NOSE_cone02 is the nose; for a glTF the last name of the object's path), any other object is fixed to the car
-    (carparts.<lod>, placed by part_holder). Each becomes a mesh node of its name under that node: no Transform is
+    it moves with it; the longest such name the object's name starts with, so NOSE_cone02 is the nose; for a path of
+    names (glTF) the last name, else the nearest one above it that is such a part: the low detail levels have fewer
+    nodes, brakediscfl goes with its wheel), any other object is fixed to the car (carparts.<lod>, placed by
+    part_holder). Each becomes a mesh node of its name under that node: no Transform is
     added (a new Transform faults the game). ref: as import_meshes."""
     if not lod:
         return None
@@ -1851,12 +1853,18 @@ def simple_car_parts(data: bytes, objects, lod, ref: bytes = None, log=print):
             movable.setdefault(_simple_key(p.rsplit('.', 1)[1]), p)
     out, where = {}, {}
     for name, obj in objects.items():
-        base = safe(re.sub(r'\.\d{3}$', '', name or 'part').split('.')[-1] or 'part')
+        path = re.sub(r'\.\d{3}$', '', name or 'part').split('.')
+        base = safe(path[-1] or 'part')
         # the longest part name the object's name starts with: Blender's OBJ export names an object
         # <object>_<mesh data> (NOSE_cone02) when the mesh data has its own name
-        k = _simple_key(base)
-        hit = max((a for a in list(SIMPLE_PARTS) + list(movable) if k.startswith(a)), key=len, default=None)
-        parent = mesh_holder(nodes, movable.get(_simple_key(SIMPLE_PARTS.get(hit, hit)), root)) if hit else root
+        parent = root
+        for part in reversed(path):
+            k = _simple_key(part)
+            hit = max((a for a in list(SIMPLE_PARTS) + list(movable) if k.startswith(a)), key=len, default=None)
+            node = movable.get(_simple_key(SIMPLE_PARTS.get(hit, hit))) if hit else None
+            if node:
+                parent = mesh_holder(nodes, node)
+                break
         n, key = 1, f'{parent}.{base}'
         while key in out:
             n += 1
@@ -1881,7 +1889,9 @@ def import_obj(data: bytes, obj_text: str, log=print, ref: bytes = None, only=No
     with but lacks become empty placeholders (import_meshes). simple: the detail level a simplified car model
     replaces (simple_car_parts; None: never), its original parts then always become empty placeholders."""
     defs = obj_materials(obj_text, base_dir)
-    own = {safe(m.name) for m in SceneGraph(data).materials}
+    # the game's materials only: one made for another detail level's file (lod1's livery, used by lod2 as well) has its
+    # picture stored upright, its UVs are turned as everywhere else (2026-12-26: the lod2 liveries were upside down)
+    own = {safe(m.name) for m in SceneGraph(data).materials if m.samplers.get('BaseColour') != f'{safe(m.name)}_tex'}
     objects = obj_meshes(obj_text, {n for n, d in defs.items() if safe(n) in own and d.get('ref_upright')})
     renamed = simple_car_parts(data, objects, simple, ref, log)
     if renamed is not None:
@@ -1963,13 +1973,26 @@ def new_fill(sg, tmpl):
     return fill
 
 
+# the branches of a car's detail level that the game moves, or takes off when damaged
+MOVING_PARTS = re.compile(r'suspension|wheel|scoop|brakedisc|pitsnose|nose|fwing|rwing|[fr][lr]hook')
+
+
 def part_holder(nodes, path):
     """The node a new part goes under in place of the node path (node_paths): a car's detail level branch
     (carparts.lodN) holds only the parts' Transforms (and a new Transform faults the game at race load: 2026-12-05,
-    Renault06), so a part fixed to the car goes in its mainbody_livery Transform (static, always drawn), else its
-    first Transform that holds a mesh, keeping the game's layout."""
+    Renault06), so a part fixed to the car goes in its mainbody_livery Transform (static, always drawn). The low
+    levels call theirs by other names (Williams06 lod2 mainbody_lod2, McLaren06 lod1 mainbodylod1.mainbody_lod1):
+    the Transform holding the biggest mesh outside the parts that move. Else its first Transform that holds a mesh,
+    keeping the game's layout (2026-12-26: that was the front right suspension in the Williams06 lod2, the rear wing
+    in the RedBull06 lod1: the whole body of a new car moved with them)."""
     if not re.fullmatch(r'carparts\.lod\d+', path) or path not in nodes:
         return path
+    if path != 'carparts.lod0' and f'{path}.mainbody_livery' not in nodes:
+        fixed = [(sum(k.mesh.ntris for k in n.children if k.mesh), p) for p, (n, _) in nodes.items()
+                 if n.kind == 'Transform' and p.startswith(f'{path}.') and
+                 not MOVING_PARTS.match(p[len(path) + 1:])]
+        if fixed and max(fixed)[0]:
+            return max(fixed)[1]
     kids = [c for c in nodes[path][0].children if c.kind == 'Transform' and any(k.mesh for k in c.children)]
     best = next((c for c in kids if c.name == 'mainbody_livery'), kids[0] if kids else None)
     return f'{path}.{safe(best.name)}' if best else path
@@ -2229,7 +2252,8 @@ def import_meshes(data: bytes, objects, log=print, ref: bytes = None, only=None,
             side = next((sd for sd in ('fl', 'fr') if f'suspensionskins{sd}' in npath or
                          any(n.startswith(f'topwishbone{sd}') for n in npath + (node.name,))), None)
             if side:
-                if not arms_gone(side):
+                # (a low detail level's file says nothing about them: they belong to the close-up car)
+                if (scope and 'lod0' not in scope) or not arms_gone(side):
                     continue
             else:
                 if scope and not scope.intersection(npath + (node.name,)):

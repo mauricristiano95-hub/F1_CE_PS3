@@ -7,6 +7,8 @@ the runtime overrides (runtime/mods.cpp). The original game files are only read.
   python -I tools/season_pack.py tyremaker <MODS/pack> <name> [--like Bridgestone|Michelin]
   python -I tools/season_pack.py wheelmodels <USRDIR> <MODS/pack>    adds WHEELS/model to a pack made without --models
   python -I tools/season_pack.py carlods <USRDIR> <MODS/pack>        adds the car model files a pack lacks (lod1/lod2)
+  python -I tools/season_pack.py genlods <USRDIR> <MODS/pack> <team> makes a car's _lod1 / _lod2 model files from its
+                                                                     edited close-up one (tools/car_lods.py)
   python -I tools/season_pack.py wheeltextures <USRDIR> <MODS/pack>  adds the classic cars' tyre sidewalls to an older pack
   python -I tools/season_pack.py figures <USRDIR> <MODS/pack> [--models]   adds DRIVERS/<id>/figure (and model) to
                                                                             an older pack
@@ -83,7 +85,10 @@ template writes (folders named by the database ids: CARS/Honda, DRIVERS/jbutton,
                                     over this file: build imports the changed parts, decal UVs included (when both
                                     the .glb and the .obj were edited, the .glb is used)
   CARS/<team>/model/<team>_lod1.*, _lod2.*  with --models: the low-detail cars (seen from further away), imported
-                                    like the close one (lod2 is the furthest)
+                                    like the close one (lod2 is the furthest); genlods makes them from the edited
+                                    close-up model (each part with 30 % of the triangles, then 30 % of those; parts
+                                    and new materials named <name>_LOD, pictures livery/<picture>_LOD.png a quarter
+                                    as wide and high); the files it replaces go to model/old_lods/
   DRIVERS/<id>/figure/*.png         the driver's garage (driver select) and podium figures: face (<name>_c, normal
                                     _n, specular _s), hair, cap, eyes, teeth, overalls (one PNG for a texture both
                                     figures use)
@@ -186,6 +191,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import audio  # noqa: E402
+import car_lods  # noqa: E402
 import dynamics  # noqa: E402
 import entities  # noqa: E402
 import gtf  # noqa: E402
@@ -1323,6 +1329,64 @@ def cmd_carlods(usrdir, pack):
     (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
 
 
+def cmd_genlods(usrdir, pack, team):
+    """Makes a team's lod1 / lod2 model files from its edited close-up one (car_lods.generate): the .glb when it is
+    edited, else the .obj, as build picks them. Files of the same detail levels that this did not write itself (made
+    by hand, or edited since) are moved to CARS/<team>/model/old_lods/."""
+    pack = Path(pack)
+    manifest = json.loads((pack / 'template.json').read_text())
+    if team not in TEAMS:
+        raise SystemExit(f'{team}: no such car')
+    game = Game(usrdir)
+    scene = game.scene('offline.wad', f'Models/{TEAMS[team]}/CarParts.sg')
+    if scene is None or not any(n.name == 'lod1' for n, _, depth, _ in scene.walk() if depth == 2):
+        raise SystemExit(f'{team}: this car has no low-detail models in the game')
+    known, made = manifest.get('models', {}), manifest.setdefault('generated_lods', {})
+    stem = pack / car_model_stem(team, 'lod0')
+
+    def edited(path):
+        rel = path.relative_to(pack).as_posix()
+        return path.exists() and sha1(path) != known.get(rel, {}).get('sha1')
+    source = next((f for f in (stem.with_name(f'{team}.glb'), stem.with_name(f'{team}.obj')) if edited(f)), None)
+    if source is None:
+        raise SystemExit(f'{team}: its close-up model is not edited (model/{team}.obj or .glb): the original LODs of '
+                         f'the game fit it')
+    print(f'{team}: LODs from {source.name}')
+    old = stem.parent / 'old_lods'
+
+    def put_away(path):
+        rel = path.relative_to(pack).as_posix()
+        if not path.exists() or sha1(path) == made.get(rel):
+            return
+        old.mkdir(exist_ok=True)
+        n, dst = 1, old / path.name
+        while dst.exists():
+            n += 1
+            dst = old / f'{path.stem}_{n}{path.suffix}'
+        path.replace(dst)
+        print(f'  {rel}: the old one is in {dst.relative_to(pack).as_posix()}')
+
+    def setup(paths):
+        for path in paths:
+            if edited(path):
+                put_away(path)
+        # an edited .glb goes before the .obj in build: one of an earlier LOD would win over the new files
+        for lod in ('lod1', 'lod2'):
+            other = stem.with_name(f'{team}_{lod}.glb')
+            if source.suffix == '.obj' and edited(other):
+                put_away(other)
+                if other.exists():      # (one this made itself: nothing to keep)
+                    other.unlink()
+    remove = pack_option(pack, 'build', 'remove_deleted_parts', '0').strip() == '1'
+    try:
+        written = car_lods.generate(source, stem, scene, pack / 'CARS' / team / 'livery', not remove, setup, progress)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    for path in written:
+        made[path.relative_to(pack).as_posix()] = sha1(path)
+    (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
+
+
 def cmd_figures(usrdir, pack, models):
     """Adds the garage and podium figure textures (DRIVERS/<id>/figure/, and with models the figures as glTF) to a
     season pack made before them; files already in the pack are kept."""
@@ -2060,6 +2124,8 @@ def main(argv):
         cmd_wheelmodels(argv[1], argv[2])
     elif argv[0] == 'carlods':
         cmd_carlods(argv[1], argv[2])
+    elif argv[0] == 'genlods' and len(argv) > 3:
+        cmd_genlods(argv[1], argv[2], argv[3])
     elif argv[0] == 'wheeltextures':
         cmd_wheeltextures(argv[1], argv[2])
     elif argv[0] == 'figures':

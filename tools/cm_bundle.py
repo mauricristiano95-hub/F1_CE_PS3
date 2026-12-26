@@ -26,7 +26,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 FILES = ['cm_backend.py', 'season_pack.py', 'sg.py', 'gtf.py', 'entities.py', 'dynamics.py', 'wad.py', 'wad_names.txt',
-         'blender_decals.py', 'audio.py', 'commentary_gbr06.txt', 'track_merge.py']
+         'blender_decals.py', 'audio.py', 'commentary_gbr06.txt', 'track_merge.py', 'car_lods.py']
 DEFAULT_PYTHON = '3.13.5'
 WHEELS = ['miniaudio==1.73', 'lameenc==1.9.0', 'cffi==2.1.1']   # (cffi: miniaudio's _cffi_backend)
 

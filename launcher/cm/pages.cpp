@@ -387,6 +387,18 @@ void view_3d(Model3D kind, const std::string& id) {
             "Export", [kind, id, task] { run_task(task, [kind, id] { reload_pack(); open_model(kind, id); }); });
 }
 
+// lod1 / lod2 of the car from its edited close-up model (season_pack.py genlods)
+void generate_lods(const std::string& id) {
+    confirm("Generate LODs",
+            "Make the low-detail (far away) versions of " + id + " from its edited close-up model? Every part is reduced to 30% of its "
+            "triangles (lod1) and again to 30% (lod2); parts and new materials are named <name>_LOD and their pictures are made 4 times "
+            "smaller (livery/<picture>_LOD.png). LOD files made by hand are moved to model/old_lods.",
+            "Generate", [id] { run_task({"genlods", pack()->path, id}, [] {
+                reload_pack();
+                log("LODs generated (Build to put them in the game)");
+            }); });
+}
+
 // ---------------------------------------------------------------- order of rows
 bool move_row(const char* section, const std::vector<std::string>& ids, const std::string& id, int step) {
     Json& rows = A.season.ents[section];
@@ -746,6 +758,10 @@ void team_detail(int s, Json& t) {
     if (row("model", "Open 3D model folder", Btn::DARK, "OBJ + glTF of this car for Blender (edit and Build to import)")) open_sub(t, "model");
     if (row("view3d", "3D view", Btn::PRIMARY, "The car as this pack's model files and pictures make it (updates when a file changes)"))
         view_3d(Model3D::CAR, t.str("id"));
+    if (s == TEAMS && row("genlods", "Generate LODs", Btn::LIGHT,
+                          "Makes the car's low-detail models (lod1 / lod2, the car seen from further away) from its edited close-up "
+                          "OBJ or glTF: fewer triangles, smaller pictures. Run it again after changing the close-up model."))
+        generate_lods(t.str("id"));
     deleted_parts_button(row);
     car_textures_button(row);
     ImGui::Dummy(ImVec2(0, 8 * S));
