@@ -178,6 +178,9 @@ void fatal(const char* fmt, ...) {
                 log_msg(LogLevel::error, "  gfx memory: main free %08x, local free %08x;%s", ld32(gfx + 76),
                         ld32(gfx + 80), h.c_str());
             }
+            // the frame lists' data buffer (bump allocator 0x10414E50: cursor, end, "full" callback = none, hle_geom.cpp)
+            log_msg(LogLevel::error, "  frame list data: cursor %08x, end %08x, callback %08x, list index %u", ld32(0x10414E50),
+                    ld32(0x10414E54), ld32(0x10414E58), ld32(0x10C15080));
         }
     }
     fflush(stderr);

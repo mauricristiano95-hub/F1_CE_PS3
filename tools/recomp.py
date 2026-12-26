@@ -70,6 +70,7 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x5A8EF0: "lua_os_getenv_hook", 0x585A54: "lua_pool_hook",   # hle_frontend.cpp
          0x551FC4: "job_queue_hook", 0x54FEF0: "job_pool_hook", 0x54FF0C: "pool_reset_hook",   # hle_geom.cpp: the frame job buffers get more room
          0x4F6128: "geom_ring_alloc_hook",   # hle_geom.cpp: the geometry jobs' output ring (its allocation only)
+         0x438E10: "dl_setup_hook", 0x438790: "dl_data_end_hook",   # hle_geom.cpp: the recorded draws' buffers
          0x1BFC14: "points_hook",   # mods.cpp: championship points for a finishing position (season pack)
          0x52D504: "gfx_pool_setup_hook", 0x4EEADC: "gfx_main_alloc_hook",   # hle_gfxmem.cpp: graphics memory
          0x4EEC20: "gfx_local_alloc_hook",

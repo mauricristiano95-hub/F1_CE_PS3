@@ -1244,6 +1244,53 @@ void frame_buf_used_probe(PPUContext& c) {   // 0x48ADAC: r9 = [S] - (old base +
     }
 }
 
+// The recorded draws. At race load the game records the scene's draws once (0x3094E0 -> 0x441528, "DL"): their geometry
+// job data and parameters go to one arena (0x103E3F80), their commands to a second (0x103E3FB0), and each patch point of
+// the commands is an entry of 0x20 bytes in a table in the game's data (0x1013BF80, count 0x1013BF00, 87040 entries,
+// followed by the arena records). 0x438E10 takes 0x300000 and 0x419000 bytes for the arenas from the game's heap once at
+// boot. Only the job data is checked (0x504194: the end from 0x438790, base + 0x300000), and its "full" callback is
+// null: eight season pack cars with detailed models at Silverstone or Melbourne filled it to the last 0x60 bytes and the
+// load crashed (read at 0 in 0x504194, 2026-12-26). Four such cars use 95% of it, 91% of the commands and 89% of the
+// table. All three get F1CE_DL_X times the room (default 3, 1-6; 1 = the game's own) on the HLE heap; the table is only
+// reached through its TOC word.
+namespace {
+constexpr u32 kDlCount = 0x1013BF00, kDlTable = 0x1013BF80, kDlTableToc = 0x7121F8, kDlEntries = 0x15400;
+constexpr u32 kDlData = 0x103E3F80, kDlCmd = 0x103E3FB0;   // +0 base, +4 end, +8 cursor, +12 end, +16 size, +20 (u8) 0
+constexpr u32 kDlDataSize = 0x300000, kDlCmdSize = 0x419000;
+const u32 g_dl_x = getenv("F1CE_DL_X") ? std::clamp(atoi(getenv("F1CE_DL_X")), 1, 6) : 3;
+}  // namespace
+bool dl_setup_hook(PPUContext&) {   // 0x438E10: the arenas' setup
+    if (g_dl_x == 1) return false;
+    if (ld32(kDlTableToc) != kDlTable || ld32(0x7121FC) != kDlData || ld32(0x712254) != kDlCmd) {
+        LOG_W("geom: recorded draw buffers not found, left as they are");
+        return false;
+    }
+    static const u32 data = mem::alloc(kDlDataSize * g_dl_x, 128), cmd = mem::alloc(kDlCmdSize * g_dl_x, 128),
+                     table = mem::alloc(kDlEntries * 0x20 * g_dl_x, 128);
+    auto arena = [](u32 rec, u32 base, u32 size) {
+        st32(rec, base);
+        st32(rec + 4, base + size);
+        st32(rec + 8, base);
+        st32(rec + 12, base + size);
+        st32(rec + 16, size);
+        st8(rec + 20, 0);
+    };
+    arena(kDlData, data, kDlDataSize * g_dl_x);
+    arena(kDlCmd, cmd, kDlCmdSize * g_dl_x);
+    const u32 ucode = ld32(0x712258);   // the shader copies' arena, set up elsewhere: back to its start, as the game does
+    st32(ucode + 8, ld32(ucode));
+    st32(ucode + 12, ld32(ucode + 4));
+    for (u32 toc : {0x71225Cu, 0x712260u, 0x712264u}) st32(ld32(toc), 0);   // the blocks 0x438F14 would free: none
+    st32(kDlTableToc, table);
+    st32(kDlCount, 0);
+    LOG_I("geom: recorded draws: job data %08x, commands %08x, table %08x, %u times the room", data, cmd, table, g_dl_x);
+    return true;
+}
+bool dl_data_end_hook(PPUContext& c) {   // 0x438790: the job data arena's end
+    c.r[3] = ld32(kDlData + 4) ? ld32(kDlData + 4) : ld32(kDlData) + kDlDataSize;
+    return true;
+}
+
 // F1CE_GEOM_POOL_LOG=1: the fill of the bump pools made by 0x54FEF0 (obj: +0 size, +4 base, +8 cursor), measured when
 // 0x54FF0C resets one (the frame job pools once per frame), and of the job queues (+0x0C capacity, +0x10 top); the
 // highest of each is logged every 5 s. To find which frame buffer a heavy scene (car LOD 0, season packs) overruns.
@@ -1271,6 +1318,10 @@ void pool_log() {
         t += b;
     }
     LOG_I("geom pools: peak fill%s", t.c_str());
+    if (const u32 n = ld32(kDlCount))   // (kept until the next load's reset 0x438D44)
+        LOG_I("geom pools: recorded draws: job data %u KB, commands %u KB, %u entries (the game's room: %u KB, %u KB, %u; x%u)",
+              (ld32(kDlData + 8) - ld32(kDlData)) >> 10, (ld32(kDlCmd + 8) - ld32(kDlCmd)) >> 10, n, kDlDataSize >> 10,
+              kDlCmdSize >> 10, kDlEntries, g_dl_x);
 }
 }  // namespace
 bool job_pool_hook(PPUContext& c) {   // 0x54FEF0
