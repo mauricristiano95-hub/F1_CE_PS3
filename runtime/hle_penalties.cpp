@@ -1141,6 +1141,8 @@ bool mechanical_failures_hook(PPUContext& c) {
 
     const u32 phys = (u32)c.r[3];
     if (!phys || !mem::readable(phys + 4444, 4) || race_total_laps() < 2) return false;
+    const u32 tl = mem::readable(0x100DB3B8, 4) ? ld32(0x100DB3B8) : 0;
+    if (!tl || !mem::readable(tl + 2056, 8) || !(ld64(tl + 2056) & (1ull << 61))) return false;
     const u32 car = ld32(phys + 4444);
     const bool human = is_human_car(car);
     // Repairs also reroll these distances. Career evidence is reset at grid
