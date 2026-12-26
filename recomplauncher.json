@@ -3,6 +3,7 @@
   "format": 1,
   "name": "F1 Championship Edition PC",
   "repo": "mauricristiano95-hub/F1_CE_PS3",
+  "handles_discord_presence": true,
   "inputs": [
     {
       "id": "game",
@@ -14,7 +15,8 @@
   ],
   "start": {
     "program": ["f1ce_quick_launch.exe", "F1CE-x86_64.AppImage"],
-    "args": ["--quick"]
+    "args": ["--quick"],
+    "opens": "game"
   },
   "config": [
     {
