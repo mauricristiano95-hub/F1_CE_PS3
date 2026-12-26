@@ -1643,6 +1643,7 @@ struct TowerUi {
     float y = 10.0f;
     int gap_mode = 0;   // 0=Gap (player), 1=To leader, 2=Interval (car ahead), 3=Pit stops
     int max_rows = 22;  // 3..22 visible rows (vertical length without changing width/scale)
+    int last_env_rows = -1; // last F1CE_TIMING_TOWER_ROWS seen (detects Launcher change back to All/22)
     bool prev_down = false;
     bool dragging_move = false;
     bool dragging_resize = false;
@@ -1667,9 +1668,12 @@ int env_tower_rows() {
     return v;
 }
 
+void save_tower_config();
+
 void load_tower_config() {
     if (g_tower_ui.loaded) return;
     g_tower_ui.loaded = true;
+    int saved_env_rows = 0;
     FILE* f = fopen("timing_tower.ini", "r");
     if (f) {
         char line[128];
@@ -1681,17 +1685,24 @@ void load_tower_config() {
             else if (sscanf(line, "scale=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.scale = std::clamp(fv, 0.70f, 1.85f);
             else if (sscanf(line, "gap_mode=%d", &iv) == 1) g_tower_ui.gap_mode = std::clamp(iv, 0, 3);
             else if (sscanf(line, "max_rows=%d", &iv) == 1) g_tower_ui.max_rows = std::clamp(iv, 3, 22);
+            else if (sscanf(line, "env_rows=%d", &iv) == 1) saved_env_rows = std::clamp(iv, 0, 22);
         }
         fclose(f);
     }
-    if (const int er = env_tower_rows(); er > 0) g_tower_ui.max_rows = er;
+    const int er = env_tower_rows();
+    g_tower_ui.last_env_rows = er;
+    if (er != saved_env_rows) {
+        g_tower_ui.max_rows = (er > 0) ? er : 22;
+        save_tower_config();
+    }
 }
 
 void save_tower_config() {
     FILE* f = fopen("timing_tower.ini", "w");
     if (!f) return;
-    fprintf(f, "x=%.1f\ny=%.1f\nscale=%.3f\ngap_mode=%d\nmax_rows=%d\n",
-            g_tower_ui.x, g_tower_ui.y, g_tower_ui.scale, g_tower_ui.gap_mode, g_tower_ui.max_rows);
+    fprintf(f, "x=%.1f\ny=%.1f\nscale=%.3f\ngap_mode=%d\nmax_rows=%d\nenv_rows=%d\n",
+            g_tower_ui.x, g_tower_ui.y, g_tower_ui.scale, g_tower_ui.gap_mode, g_tower_ui.max_rows,
+            g_tower_ui.last_env_rows >= 0 ? g_tower_ui.last_env_rows : env_tower_rows());
     fclose(f);
 }
 
