@@ -1791,41 +1791,96 @@ struct TowerUi {
     float x = 14.0f;
     float y = 10.0f;
     int gap_mode = 0;   // 0=Gap (player), 1=To leader, 2=Interval (car ahead), 3=Pit stops
+    int max_rows = 22;  // 3..22 visible rows (vertical length without changing width/scale)
+    int last_env_rows = -1; // last F1CE_TIMING_TOWER_ROWS seen (detects Launcher change back to All/22)
     bool prev_down = false;
     bool dragging_move = false;
     bool dragging_resize = false;
+    bool dragging_rows = false;
     float drag_start_mx = 0.0f;
     float drag_start_my = 0.0f;
     float drag_start_x = 0.0f;
     float drag_start_y = 0.0f;
     float drag_start_scale = 1.0f;
+    int drag_start_rows = 22;
     bool hover_grip = false;
+    bool hover_bottom = false;
 };
 TowerUi g_tower_ui;
+
+int env_tower_rows() {
+    static const int v = [] {
+        const char* e = getenv("F1CE_TIMING_TOWER_ROWS");
+        if (!e || !*e) return 0;
+        return std::clamp(atoi(e), 3, 22);
+    }();
+    return v;
+}
+
+void save_tower_config();
 
 void load_tower_config() {
     if (g_tower_ui.loaded) return;
     g_tower_ui.loaded = true;
+    int saved_env_rows = 0;
     FILE* f = fopen("timing_tower.ini", "r");
-    if (!f) return;
-    char line[128];
-    while (fgets(line, sizeof(line), f)) {
-        float fv = 0.0f;
-        int iv = 0;
-        if (sscanf(line, "x=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.x = std::max(0.0f, fv);
-        else if (sscanf(line, "y=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.y = std::max(0.0f, fv);
-        else if (sscanf(line, "scale=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.scale = std::clamp(fv, 0.70f, 1.85f);
-        else if (sscanf(line, "gap_mode=%d", &iv) == 1) g_tower_ui.gap_mode = std::clamp(iv, 0, 3);
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            float fv = 0.0f;
+            int iv = 0;
+            if (sscanf(line, "x=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.x = std::max(0.0f, fv);
+            else if (sscanf(line, "y=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.y = std::max(0.0f, fv);
+            else if (sscanf(line, "scale=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.scale = std::clamp(fv, 0.70f, 1.85f);
+            else if (sscanf(line, "gap_mode=%d", &iv) == 1) g_tower_ui.gap_mode = std::clamp(iv, 0, 3);
+            else if (sscanf(line, "max_rows=%d", &iv) == 1) g_tower_ui.max_rows = std::clamp(iv, 3, 22);
+            else if (sscanf(line, "env_rows=%d", &iv) == 1) saved_env_rows = std::clamp(iv, 0, 22);
+        }
+        fclose(f);
     }
-    fclose(f);
+    const int er = env_tower_rows();
+    g_tower_ui.last_env_rows = er;
+    if (er != saved_env_rows) {
+        g_tower_ui.max_rows = (er > 0) ? er : 22;
+        save_tower_config();
+    }
 }
 
 void save_tower_config() {
     FILE* f = fopen("timing_tower.ini", "w");
     if (!f) return;
-    fprintf(f, "x=%.1f\ny=%.1f\nscale=%.3f\ngap_mode=%d\n",
-            g_tower_ui.x, g_tower_ui.y, g_tower_ui.scale, g_tower_ui.gap_mode);
+    fprintf(f, "x=%.1f\ny=%.1f\nscale=%.3f\ngap_mode=%d\nmax_rows=%d\nenv_rows=%d\n",
+            g_tower_ui.x, g_tower_ui.y, g_tower_ui.scale, g_tower_ui.gap_mode, g_tower_ui.max_rows,
+            g_tower_ui.last_env_rows >= 0 ? g_tower_ui.last_env_rows : env_tower_rows());
     fclose(f);
+}
+
+// Selects a contiguous sliding window of g_tower.rows[] centered around the player (or watched driver in
+// Replay/F1 TV) when max_rows < g_tower.count. Always continuous (no awkward position jumps).
+int visible_tower_rows(int out_idx[22], int watched_slot) {
+    const int total = std::clamp(g_tower.count, 0, 22);
+    const int limit = std::clamp(g_tower_ui.max_rows, 3, 22);
+    if (total <= limit) {
+        for (int i = 0; i < total; ++i) out_idx[i] = i;
+        return total;
+    }
+    int focus = -1;
+    if (watched_slot >= 0) {
+        for (int i = 0; i < total; ++i) {
+            if (g_tower.rows[i].slot == watched_slot) { focus = i; break; }
+        }
+    }
+    if (focus < 0) {
+        for (int i = 0; i < total; ++i) {
+            if (g_tower.rows[i].is_human) { focus = i; break; }
+        }
+    }
+    int start = 0;
+    if (focus >= 0) {
+        start = std::clamp(focus - (limit / 2), 0, total - limit);
+    }
+    for (int i = 0; i < limit; ++i) out_idx[i] = start + i;
+    return limit;
 }
 
 void tower_mouse(float W, float H) {
@@ -1833,15 +1888,20 @@ void tower_mouse(float W, float H) {
     if (!g_tower.in_race || g_tower.count <= 0) {
         g_tower_ui.dragging_move = false;
         g_tower_ui.dragging_resize = false;
+        g_tower_ui.dragging_rows = false;
         g_tower_ui.hover_grip = false;
+        g_tower_ui.hover_bottom = false;
         g_tower_ui.prev_down = false;
         return;
     }
     const float S = std::min(W / 1280.0f, H / 720.0f);
     if (S <= 0.0f) return;
+    int vis_idx[22];
+    const int vis_count = visible_tower_rows(vis_idx, ::replay_watched_slot());
     const float sc = g_tower_ui.scale;
+    const float row_px = 14.0f * sc * S;
     const float bw = 108.0f * sc * S;
-    const float bh = (14.0f * g_tower.count) * sc * S;
+    const float bh = row_px * vis_count;
     const float x0 = g_tower_ui.x * S;
     const float y0 = g_tower_ui.y * S;
     const float x1 = x0 + bw;
@@ -1853,9 +1913,12 @@ void tower_mouse(float W, float H) {
     const float mx = m.x * W, my = m.y * H;
 
     const float grip = std::max(14.0f, 14.0f * S);
+    const float edge = std::max(6.0f, 6.0f * S);
     const bool on_grip = in && mx >= (x1 - grip) && mx <= (x1 + 6.0f) && my >= (y1 - grip) && my <= (y1 + 6.0f);
+    const bool on_bottom = !on_grip && in && mx >= x0 && mx < (x1 - grip) && my >= (y1 - edge) && my <= (y1 + edge);
     const bool on_box = in && mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
     g_tower_ui.hover_grip = on_grip || g_tower_ui.dragging_resize;
+    g_tower_ui.hover_bottom = on_bottom || g_tower_ui.dragging_rows;
 
     if (down && !g_tower_ui.prev_down) {
         if (on_grip) {
@@ -1863,6 +1926,10 @@ void tower_mouse(float W, float H) {
             g_tower_ui.drag_start_mx = mx;
             g_tower_ui.drag_start_my = my;
             g_tower_ui.drag_start_scale = g_tower_ui.scale;
+        } else if (on_bottom) {
+            g_tower_ui.dragging_rows = true;
+            g_tower_ui.drag_start_my = my;
+            g_tower_ui.drag_start_rows = vis_count;
         } else if (on_box) {
             g_tower_ui.dragging_move = true;
             g_tower_ui.drag_start_mx = mx;
@@ -1887,9 +1954,9 @@ void tower_mouse(float W, float H) {
                 g_note = note;
                 g_note_until = time_usec() + 1300000;
             } else if (move_dist < 4.0f && g_tower_ui.drag_start_mx >= x0 && g_tower_ui.drag_start_mx < gap_x0) {
-                const int row_idx = (int)((g_tower_ui.drag_start_my - y0) / (14.0f * sc * S));
-                if (row_idx >= 0 && row_idx < g_tower.count) {
-                    const TowerRow& tr = g_tower.rows[row_idx];
+                const int row_idx = (int)((g_tower_ui.drag_start_my - y0) / row_px);
+                if (row_idx >= 0 && row_idx < vis_count) {
+                    const TowerRow& tr = g_tower.rows[vis_idx[row_idx]];
                     if (::replay_watch_slot(tr.slot)) {
                         char note[48];
                         snprintf(note, sizeof(note), "Camera: %s", tr.code);
@@ -1902,18 +1969,31 @@ void tower_mouse(float W, float H) {
             }
         } else if (g_tower_ui.dragging_resize) {
             save_tower_config();
+        } else if (g_tower_ui.dragging_rows) {
+            save_tower_config();
+            char note[48];
+            if (g_tower_ui.max_rows >= g_tower.count)
+                snprintf(note, sizeof(note), "Timing Tower: ALL (%d rows)", g_tower.count);
+            else
+                snprintf(note, sizeof(note), "Timing Tower: %d rows", g_tower_ui.max_rows);
+            g_note = note;
+            g_note_until = time_usec() + 1300000;
         }
         g_tower_ui.dragging_move = false;
         g_tower_ui.dragging_resize = false;
+        g_tower_ui.dragging_rows = false;
     } else {
         if (g_tower_ui.dragging_resize) {
             const float dx = (mx - g_tower_ui.drag_start_mx) / (108.0f * S);
-            const float dy = (my - g_tower_ui.drag_start_my) / ((14.0f * g_tower.count) * S);
+            const float dy = (my - g_tower_ui.drag_start_my) / ((14.0f * vis_count) * S);
             const float d = (std::abs(dx) >= std::abs(dy)) ? dx : dy;
             g_tower_ui.scale = std::clamp(g_tower_ui.drag_start_scale + d, 0.70f, 1.85f);
+        } else if (g_tower_ui.dragging_rows) {
+            const int delta = (int)std::lround((my - g_tower_ui.drag_start_my) / row_px);
+            g_tower_ui.max_rows = std::clamp(g_tower_ui.drag_start_rows + delta, 3, std::max(3, g_tower.count));
         } else if (g_tower_ui.dragging_move) {
             const float max_x = std::max(0.0f, W / S - 108.0f * g_tower_ui.scale);
-            const float max_y = std::max(0.0f, H / S - (14.0f * g_tower.count) * g_tower_ui.scale);
+            const float max_y = std::max(0.0f, H / S - (14.0f * vis_count) * g_tower_ui.scale);
             g_tower_ui.x = std::clamp(g_tower_ui.drag_start_x + (mx - g_tower_ui.drag_start_mx) / S, 0.0f, max_x);
             g_tower_ui.y = std::clamp(g_tower_ui.drag_start_y + (my - g_tower_ui.drag_start_my) / S, 0.0f, max_y);
         }
@@ -1933,10 +2013,12 @@ void draw_timing_tower(ImDrawList* dl, float W, float H) {
     const float x0 = g_tower_ui.x * S, y0 = g_tower_ui.y * S;
     const float sz = 11.5f * U;
     const int watched_slot = ::replay_watched_slot();
+    int vis_idx[22];
+    const int vis_count = visible_tower_rows(vis_idx, watched_slot);
 
-    for (int r = 0; r < g_tower.count; ++r) {
-        const TowerRow& tr = g_tower.rows[r];
-        const float ry0 = y0 + r * row_h;
+    for (int vr = 0; vr < vis_count; ++vr) {
+        const TowerRow& tr = g_tower.rows[vis_idx[vr]];
+        const float ry0 = y0 + vr * row_h;
         const float ry1 = ry0 + row_h;
 
         // Original F1CE 2006 TV timing palette — flat fills hit raster_tri()'s fast integer path
@@ -2001,13 +2083,19 @@ void draw_timing_tower(ImDrawList* dl, float W, float H) {
         text(dl, F.medium, sz, ImVec2(x0 + bw - 5.0f * U - gw, ry0 + 1.5f * U), gap_txt, right_txt);
 
         // Metallic silver horizontal highlight/divider between rows (matches native 2006 F1CE TV graphic)
-        if (r > 0) {
+        if (vr > 0) {
             dl->AddLine(ImVec2(x0, ry0), ImVec2(x0 + bw, ry0), IM_COL32(204, 210, 220, 232), 1.0f);
         }
         dl->AddLine(ImVec2(x0, ry1 - 1.0f), ImVec2(x0 + bw, ry1 - 1.0f), IM_COL32(126, 132, 144, 210), 1.0f);
     }
-    const float y1 = y0 + g_tower.count * row_h;
+    const float y1 = y0 + vis_count * row_h;
     f1_frame(dl, ImVec2(x0, y0), ImVec2(x0 + bw, y1), U);
+
+    // Subtle bottom-edge vertical row-count resize highlight on hover/drag
+    if (g_tower_ui.hover_bottom) {
+        dl->AddLine(ImVec2(x0 + 2.0f, y1 - 1.0f), ImVec2(x0 + bw - 12.0f * U, y1 - 1.0f),
+                    IM_COL32(255, 255, 255, 230), std::max(1.8f, 1.8f * S));
+    }
 
     // Subtle bottom-right resize grip (scales with resolution and tower scale; brightens on hover/drag)
     const ImU32 grip_col = g_tower_ui.hover_grip ? IM_COL32(255, 255, 255, 240) : IM_COL32(220, 224, 232, 150);

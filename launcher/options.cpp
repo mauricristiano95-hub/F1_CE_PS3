@@ -208,6 +208,15 @@ std::vector<Option> make_options() {
                         {"Driver code (e.g. RAI)", "1"}}, 0,
                        "Choose whether your highlighted row in the 22-car timing tower displays YOU or the driver's "
                        "3-letter code."));
+    v.push_back(choice(MODS, "Timing tower rows", "F1CE_TIMING_TOWER_ROWS",
+                       {{"All (22)", nullptr},
+                        {"15 rows", "15"},
+                        {"11 rows (half grid)", "11"},
+                        {"8 rows", "8"},
+                        {"5 rows", "5"}}, 0,
+                       "Maximum number of drivers shown in the timing tower without changing its width (shows a "
+                       "continuous window centered around your car or watched driver). You can also drag the bottom "
+                       "edge in-game."));
     v.push_back(choice(MODS, "Digital speedometer", "F1CE_SHOW_SPEED",
                        {{"Off", nullptr},
                         {"km/h", "kmh"},

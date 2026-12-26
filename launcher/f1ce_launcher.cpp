@@ -278,6 +278,14 @@ Combo g_combos[] = {
      {{L"YOU", nullptr},
       {L"Driver code (e.g. RAI)", L"1"}}, 0, FRAMERATE,
      L"Choose whether your highlighted row in the 22-car timing tower displays YOU or the driver's 3-letter code."},
+    {L"Timing tower rows", L"F1CE_TIMING_TOWER_ROWS",
+     {{L"All (22)", nullptr},
+      {L"15 rows", L"15"},
+      {L"11 rows (half grid)", L"11"},
+      {L"8 rows", L"8"},
+      {L"5 rows", L"5"}}, 0, FRAMERATE,
+     L"Maximum number of drivers shown in the timing tower without changing its width (shows a continuous window "
+     L"centered around your car or watched driver). You can also drag the bottom edge in-game."},
     // in-game cameras (runtime/hle_camera.cpp): the second TV pod camera of the view cycle as a broadcast T-cam, and
     // the right stick turning the chase cameras
     {L"Onboard TV camera", L"F1CE_TVCAM",
