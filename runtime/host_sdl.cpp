@@ -5,6 +5,7 @@
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
+#include "photo.h"
 #include "rsx.h"
 #include "input_config.h"
 #include "wheel_config.h"
@@ -35,6 +36,8 @@ PadState g_pad;
 std::atomic<u32> g_rumble{0};   // low << 16 | high, 0..0xFFFF each (pad_rumble), applied on the UI thread
 std::atomic<u32> g_debug_keys{0};   // DK_* bits (debug_keys), sampled with the pad
 host::MouseState g_mouse;   // (g_pad_mutex)
+std::atomic<u32> g_photo_keys{0}, g_photo_pressed{0};   // PK_*: held, pressed since the last photo_input()
+float g_photo_wheel = 0;   // (g_pad_mutex)
 std::atomic<bool> g_quit{false};
 std::atomic<int> g_dump_request{0};   // F9 with F1CE_TRACE_KEY=1: the traced frames are dumped too (dump_frame_due)
 std::atomic<int> g_want_fullscreen{-1};   // window_set_fullscreen / window_set_size, done by the UI thread (-1, 0: none)
@@ -78,6 +81,24 @@ void update_pad(SDL_Gamepad* gp) {
     for (int c = 0; c < CONTROLS; c++)
         for (int sc : g_in.keys[c])
             if (sc > 0 && sc < SDL_SCANCODE_COUNT && k[sc]) key[c] = 1;
+    if (photo::active()) {   // the keyboard is Photo Mode's
+        static const struct { SDL_Scancode sc; u32 bit; } keys[] = {
+            {SDL_SCANCODE_W, PK_W}, {SDL_SCANCODE_A, PK_A}, {SDL_SCANCODE_S, PK_S}, {SDL_SCANCODE_D, PK_D},
+            {SDL_SCANCODE_Q, PK_Q}, {SDL_SCANCODE_E, PK_E}, {SDL_SCANCODE_LSHIFT, PK_FAST}, {SDL_SCANCODE_RSHIFT, PK_FAST},
+            {SDL_SCANCODE_LCTRL, PK_SLOW}, {SDL_SCANCODE_UP, PK_UP}, {SDL_SCANCODE_DOWN, PK_DOWN}, {SDL_SCANCODE_LEFT, PK_LEFT},
+            {SDL_SCANCODE_RIGHT, PK_RIGHT}, {SDL_SCANCODE_RETURN, PK_OK}, {SDL_SCANCODE_KP_ENTER, PK_OK}, {SDL_SCANCODE_TAB, PK_TAB},
+            {SDL_SCANCODE_SPACE, PK_SHOOT}, {SDL_SCANCODE_H, PK_PANEL}, {SDL_SCANCODE_F, PK_NEXT_CAR}, {SDL_SCANCODE_R, PK_RESET},
+            {SDL_SCANCODE_ESCAPE, PK_EXIT}, {SDL_SCANCODE_BACKSPACE, PK_EXIT},
+        };
+        u32 held = 0;
+        for (const auto& q : keys)
+            if (k[q.sc]) held |= q.bit;
+        g_photo_keys = held;
+        g_photo_pressed |= held;
+        std::fill(std::begin(key), std::end(key), 0.0f);
+    } else {
+        g_photo_keys = g_photo_pressed = 0;
+    }
     if (gp)
         for (int c = 0; c < PAD_CONTROLS; c++) {
             const int in = g_in.pad[c];
@@ -210,6 +231,16 @@ void ui_thread() {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
                 (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))))
                 SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) == 0);
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_P) {   // Photo Mode, unless P plays the game
+                bool bound = false;
+                for (const auto& keys : g_in.keys)
+                    for (int sc : keys) bound |= sc == SDL_SCANCODE_P;
+                if (!bound || photo::active()) photo::request_toggle();
+            }
+            if (e.type == SDL_EVENT_MOUSE_WHEEL && photo::active()) {
+                std::lock_guard lk(g_pad_mutex);
+                g_photo_wheel += e.wheel.y;
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F3)
                 overlay::toggle_fps();
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F4)
@@ -254,7 +285,8 @@ void ui_thread() {
                 } else {
                     g_mouse.x = e.button.x / w;
                     g_mouse.y = e.button.y / h;
-                    if (e.button.button == SDL_BUTTON_LEFT) g_mouse.buttons = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 1 : 0;
+                    const u32 bit = e.button.button == SDL_BUTTON_LEFT ? 1 : e.button.button == SDL_BUTTON_RIGHT ? 2 : 0;
+                    g_mouse.buttons = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? g_mouse.buttons | bit : g_mouse.buttons & ~bit;
                 }
                 g_mouse.moved_at = time_usec();
             }
@@ -320,7 +352,7 @@ void init() {
 // Scripted input for automated tests: F1CE_INPUT="12:cross,16.5:down,20:start" presses each button
 // for 200 ms at the given time (seconds since start); "60:r2:120" holds R2 for 120 s; "f8" = the F8 key (debug_keys);
 // "f9", "shift+f9", "ctrl+f9": one F9 key event (sun exposure, posted by script_keys); "f2", "shift+f2", "ctrl+f2"
-// likewise for F2 (cockpit field of view).
+// likewise for F2 (cockpit field of view); "p": the P key (Photo Mode); "ls_up" .. "rs_right": a stick pushed all the way.
 static std::atomic<u64> input_clock_start{0};
 void input_clock_reset() { input_clock_start = time_usec(); }
 double input_time() { return (time_usec() - input_clock_start.load()) / 1e6; }
@@ -335,9 +367,13 @@ std::vector<ScriptedPress> parse_script() {
         {"left", 1, D1_LEFT}, {"right", 1, D1_RIGHT}, {"up", 1, D1_UP}, {"down", 1, D1_DOWN}, {"start", 1, D1_START},
         {"select", 1, D1_SELECT}, {"cross", 2, D2_CROSS}, {"circle", 2, D2_CIRCLE}, {"square", 2, D2_SQUARE},
         {"triangle", 2, D2_TRIANGLE}, {"l1", 2, D2_L1}, {"r1", 2, D2_R1}, {"l2", 2, D2_L2}, {"r2", 2, D2_R2},
+        {"l3", 1, D1_L3}, {"r3", 1, D1_R3},
         {"f8", 0, (u16)DK_AI_TOGGLE},   // word 0: a debug key
         {"f9", 3, 0}, {"shift+f9", 3, SDL_KMOD_SHIFT}, {"ctrl+f9", 3, SDL_KMOD_CTRL},   // word 3: an F9 key event
         {"f2", 4, 0}, {"shift+f2", 4, SDL_KMOD_SHIFT}, {"ctrl+f2", 4, SDL_KMOD_CTRL},   // word 4: an F2 key event
+        {"p", 5, 0},   // word 5: a P key event
+        {"ls_left", 6, 1}, {"ls_right", 6, 2}, {"ls_up", 6, 4}, {"ls_down", 6, 8},   // word 6: the sticks
+        {"rs_left", 6, 16}, {"rs_right", 6, 32}, {"rs_up", 6, 64}, {"rs_down", 6, 128},
     };
     std::string s = env;
     size_t pos = 0;
@@ -372,10 +408,10 @@ void script_keys() {
     const double now = (time_usec() - input_clock_start.load()) / 1e6;
     const std::vector<ScriptedPress>& s = script();
     for (; next < s.size() && now >= s[next].t; next++) {
-        if (s[next].word != 3 && s[next].word != 4) continue;
+        if (s[next].word < 3 || s[next].word > 5) continue;
         SDL_Event e{};
         e.type = SDL_EVENT_KEY_DOWN;
-        e.key.key = s[next].word == 3 ? SDLK_F9 : SDLK_F2;
+        e.key.key = s[next].word == 3 ? SDLK_F9 : s[next].word == 4 ? SDLK_F2 : SDLK_P;
         e.key.mod = s[next].bit;
         e.key.down = true;
         SDL_PushEvent(&e);
@@ -454,6 +490,13 @@ PadState pad_state() {
         }
     }
     for (auto& e : script())
+        if (e.word == 6 && now >= e.t && now < e.t + e.dur) {
+            if (e.bit & 3) p.lx = e.bit & 1 ? 0 : 255;
+            if (e.bit & 12) p.ly = e.bit & 4 ? 0 : 255;
+            if (e.bit & 48) p.rx = e.bit & 16 ? 0 : 255;
+            if (e.bit & 192) p.ry = e.bit & 64 ? 0 : 255;
+        }
+    for (auto& e : script())
         if ((e.word == 1 || e.word == 2) && now >= e.t && now < e.t + e.dur) {   // (words 3/4: key events)
             if (e.word == 1) p.digital1 |= e.bit;
             else p.digital2 |= e.bit;
@@ -473,7 +516,7 @@ void request_quit() { g_quit = true; }
 
 MouseState mouse_state() {
     // F1CE_MOUSE_INPUT="<t>:<x>:<y>:<button>,..." for automated tests: from input time t (F1CE_INPUT's clock) the mouse
-    // is at x, y (fractions of the window) with the left button 0/1, until the next entry
+    // is at x, y (fractions of the window) with these buttons (1 left, 2 right), until the next entry
     static const std::vector<std::array<float, 4>> script = [] {
         std::vector<std::array<float, 4>> v;
         for (const char* p = getenv("F1CE_MOUSE_INPUT"); p && *p;) {
@@ -489,13 +532,29 @@ MouseState mouse_state() {
         MouseState m;
         for (const auto& a : script)
             if (now >= a[0]) {
-                m.x = a[1]; m.y = a[2]; m.buttons = a[3] != 0;
+                m.x = a[1]; m.y = a[2]; m.buttons = (u32)a[3];
                 m.moved_at = input_clock_start.load() + (u64)(a[0] * 1e6);
             }
         return m;
     }
     std::lock_guard lk(g_pad_mutex);
     return g_mouse;
+}
+
+PhotoInput photo_input() {
+    PhotoInput i;
+    i.keys = g_photo_keys | g_photo_pressed.exchange(0);
+    std::lock_guard lk(g_pad_mutex);
+    std::swap(i.wheel, g_photo_wheel);
+    return i;
+}
+
+bool save_png(const char* path, const u32* argb, u32 width, u32 height) {
+    SDL_Surface* s = SDL_CreateSurfaceFrom((int)width, (int)height, SDL_PIXELFORMAT_XRGB8888, (void*)argb, (int)width * 4);
+    const bool ok = s && SDL_SavePNG(s, path);
+    if (!ok) LOG_W("host: %s: %s", path, SDL_GetError());
+    SDL_DestroySurface(s);
+    return ok;
 }
 
 bool audio_push(const float* stereo, u32 frames) {

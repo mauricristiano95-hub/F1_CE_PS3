@@ -42,6 +42,7 @@ bool wide_frame();                     // this frame shows the 3D scene at the f
 void note_frame_scene(u64 draws);      // at the end of each frame: updates wide_frame()
 double present_aspect(u32 w, u32 h);   // of the image of a w x h guest surface on screen
 void note_display(u32 offset);         // a flipped buffer
+bool is_display(u32 offset);
 bool hud_draw(u32 offset, bool blend, bool depth_test);          // interface draw, kept 16:9
 void hud_rect(u32 pw, u32 ph, float* x, float* y, float* w, float* h);   // where it goes in a pw x ph target
 void hud_window_rect(u32 ww, u32 wh, float* x, float* y, float* w, float* h);   // where it is in a ww x wh window

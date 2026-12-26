@@ -76,6 +76,7 @@ repository, so you can read it or build it yourself.
 Any gamepad SDL recognises works as the PS3 controller. On the keyboard the default keys are: arrows = d-pad,
 **Z** = ✕, **X** = ◯, **A** = □, **S** = △, **Q/W** = L1/R1, **1/2** = L2/R2, **Enter** = Start,
 **Backspace** = Select, **I/J/K/L** = right stick. Both can be remapped in the launcher.
+**P** opens Photo Mode in the pause menu and in replays.
 **F11** or **Alt+Enter** toggles full screen, **F3** the FPS counter, **F4** the fastest-lap overlay and **F8** the
 timing tower.
 
@@ -124,6 +125,10 @@ the PS3 behaviour.
 
 **Replays and extras**
 - **Advanced Replay Mode:** pause, 1/4x to 8x speed, pick any car, switch cameras, and seek on a time bar.
+- **Photo Mode:** pause a race and choose Photo Mode, or press L3 (or P) in a replay or while watching an F1 TV race. The
+  scene freezes and you get a free camera, an orbit camera and a tripod, field of view, zoom and roll, motion blur with
+  four panning modes (follow the car, pan shot, static, zoom burst), depth of field from f/1.4, 12 filters and full
+  exposure and colour controls. Photos are saved as PNG files in the `photos` folder, without the game's interface.
 - Several save profiles, through a recreation of the PS3 save data dialog.
 - Skip the intro videos, a language choice, and unlocking the classic cars and Jerez in Time Trial.
 - **Races with classic cars:** Quick Races in a classic car (Honda RA272, Lotus 72E and the others), a full grid of

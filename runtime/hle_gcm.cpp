@@ -5,6 +5,7 @@
 // reports and flips) behaves correctly. Draw methods are forwarded to the renderer hook.
 #include "host.h"
 #include "kernel.h"
+#include "photo.h"
 #include "rsx.h"
 
 #include <array>
@@ -414,6 +415,7 @@ void do_flip(u32 id) {
         const u64 d = t0 - v;
         g_flip_after[d < 2000 ? 0 : d < 5000 ? 1 : d < 10000 ? 2 : d < 16683 ? 3 : 4].fetch_add(1, std::memory_order_relaxed);
     }
+    photo::begin_flip(g.flips_done);
     rsx::flip(mem::RSX_LOCAL + b.offset, b.pitch, b.width, b.height);
     log_frame_pacing(time_usec() - t0);
     if (g_ticks_per_frame_ea) pace_ticks();
@@ -1288,7 +1290,7 @@ void vblank_thread() {
     // F1CE_VBLANK_LOCK_US: where in the display's refresh the vblank goes, microseconds after a frame reached the screen
     static const long long lock_us = getenv("F1CE_VBLANK_LOCK_US") ? atoll(getenv("F1CE_VBLANK_LOCK_US")) : 1000;
     for (;;) {
-        next += period;
+        next += photo::turbo() ? 4171 : period;   // (Photo Mode's samples: as fast as they are drawn)
         u64 now = time_usec();
         // phase lock to the display (see g_disp_seen_us): the error of this tick against "lock_us after a refresh",
         // corrected by a quarter, at most 1 ms per tick (the period stays the game's)
@@ -1528,6 +1530,7 @@ HLE_FUNC(cellGcmSetFlip) {
     wait_rsx([] { return g.flips_queued - g.flips_done <= max_ahead; });
     wait_reports(g.flips_queued);
     if (tl0) w0tl('F', 255, w0tl_ppu(), (u32)g.flips_queued, 0, w0tl_ns(__rdtsc() - tl0));
+    photo::queue_flip(g.flips_queued);
     g.flips_queued++;
     static bool logged = false;
     if (!logged) { logged = true; LOG_I("cellGcmSetFlip: ctx=%08x (default %08x)", ctx, g.context_addr); }

@@ -60,9 +60,17 @@ void request_quit();   // as closing the window (Alt+F4): the game gets CELL_SYS
 bool audio_push(const float* stereo, u32 frames);   // 48 kHz interleaved stereo; false: dropped (queue full)
 int audio_queued_ms();   // output not yet played, -1 without an audio device
 // The mouse over the window (the replay bar, overlay.cpp): position as a fraction of the window's width and height
-// (-1 outside it), buttons (bit 0 left), time_usec of its last move or button change
+// (-1 outside it), buttons (bit 0 left, bit 1 right), time_usec of its last move or button change
 struct MouseState { float x = -1, y = -1; u32 buttons = 0; u64 moved_at = 0; };
 MouseState mouse_state();
+// The keyboard and the mouse wheel for Photo Mode (hle_photo.cpp); the keyboard's pad bindings are off meanwhile. keys:
+// PK_* held now or pressed since the last call; wheel: notches since the last call, away from the user positive
+enum PhotoKey : u32 { PK_W = 1, PK_A = 2, PK_S = 4, PK_D = 8, PK_Q = 16, PK_E = 32, PK_FAST = 64, PK_SLOW = 128, PK_UP = 256,
+                      PK_DOWN = 512, PK_LEFT = 1024, PK_RIGHT = 2048, PK_OK = 4096, PK_TAB = 8192, PK_SHOOT = 0x4000, PK_PANEL = 0x8000,
+                      PK_NEXT_CAR = 0x10000, PK_RESET = 0x20000, PK_EXIT = 0x40000 };
+struct PhotoInput { u32 keys = 0; float wheel = 0; };
+PhotoInput photo_input();
+bool save_png(const char* path, const u32* argb, u32 width, u32 height);   // host ARGB, top row first; UTF-8 path
 // Presents a guest framebuffer (A8R8G8B8 big-endian in guest memory). CPU path (no GPU renderer).
 void present(u32 ea, u32 pitch, u32 width, u32 height);
 

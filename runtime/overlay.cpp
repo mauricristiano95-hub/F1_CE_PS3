@@ -6,6 +6,7 @@
 #include "host.h"
 #include "kernel.h"
 #include "mods.h"
+#include "photo.h"
 #include "rsx.h"
 
 #include <SDL3/SDL.h>
@@ -767,7 +768,7 @@ void draw_bar(ImDrawList* dl, float W, float H) {
     cell_dark(dl, L.l, L.r2, L.cr, L.r3, S);
     static const std::pair<const char*, const char*> kHints[] = {
         {"SQUARE", "play / pause"}, {"L2 / R2", "speed"},       {"L1 / R1", "car"},     {"CIRCLE", "cameras"},
-        {"TRIANGLE", "replay camera"}, {"SELECT", "TV mode"}, {"MOUSE", "timeline"}};
+        {"TRIANGLE", "replay camera"}, {"SELECT", "TV mode"}, {"L3", "photo mode"}, {"MOUSE", "timeline"}};
     const float hs = 13 * S, hy = (L.r2 + L.r3) / 2;
     dl->PushClipRect(ImVec2(L.l, L.r2), ImVec2(L.cr - 6 * S, L.r3), true);
     float hx = L.l + 12 * S;
@@ -778,6 +779,154 @@ void draw_bar(ImDrawList* dl, float W, float H) {
         hx += text_w(F.medium, hs, what) + 18 * S;
     }
     dl->PopClipRect();
+}
+
+// ------------------------------------------------------------------ Photo Mode panel
+PhotoPanel g_photo;                // (g_m)
+std::atomic<bool> g_photo_on{false};
+PhotoPanelInput g_photo_input;     // (g_m) clicks not yet taken
+struct PhotoMouse {
+    float x = -1, y = -1;
+    bool down = false;
+    int drag = -1;                 // the slider's row
+} g_pm;   // (g_m)
+
+// a column at the right edge: title, tabs, rows; the controls and the exposure's progress below them
+struct PhotoLayout {
+    float S, x0, x1, y0;
+    float tabs0, tabs1;            // the tab cells
+    float row0, rowh;              // first row, pitch
+    float vx, sx0, sx1;            // the values' cell; the sliders in it
+    float foot;                    // below the rows
+    float tab_x(int i, int n) const { return std::floor(x0 + (x1 - x0) * i / n + 0.5f); }
+    float row_y(int i) const { return row0 + rowh * i; }
+};
+PhotoLayout photo_layout(float W, float H) {
+    PhotoLayout L;
+    L.S = std::min(W / 1280.0f, H / 720.0f);
+    const float S = L.S;
+    auto px = [](float v) { return std::floor(v + 0.5f); };
+    L.x1 = px((W + 1280 * S) / 2 - 28 * S);
+    L.x0 = px(L.x1 - 372 * S);
+    L.y0 = px((H - 720 * S) / 2 + 96 * S);
+    L.tabs0 = px(L.y0 + 32 * S);
+    L.tabs1 = px(L.tabs0 + 24 * S);
+    L.row0 = px(L.tabs1 + 6 * S);
+    L.rowh = px(29 * S);
+    L.vx = px(L.x0 + 158 * S);
+    L.sx0 = px(L.vx + 12 * S);
+    L.sx1 = px(L.x1 - 12 * S);
+    L.foot = L.row0 + L.rowh * (float)std::max<size_t>(g_photo.rows.size(), 7) + px(4 * S);
+    return L;
+}
+
+void photo_mouse(float W, float H) {   // (g_m held)
+    const host::MouseState m = host::mouse_state();
+    const PhotoLayout L = photo_layout(W, H);
+    const bool in = m.x >= 0, down = in && (m.buttons & 1);
+    const float x = m.x * W, y = m.y * H;
+    const int n = (int)g_photo.rows.size(), tabs = (int)g_photo.tabs.size();
+    const bool over = g_photo.shown && in && x >= L.x0 && x <= L.x1 && y >= L.y0 && y <= L.foot + 120 * L.S;
+    auto slide = [&](int row) {
+        g_photo_input.row = row;
+        g_photo_input.frac = std::clamp((x - L.sx0) / (L.sx1 - L.sx0), 0.0f, 1.0f);
+    };
+    if (down && !g_pm.down && over) {
+        if (y >= L.tabs0 && y < L.tabs1) g_photo_input.tab = std::clamp((int)((x - L.x0) * tabs / (L.x1 - L.x0)), 0, tabs - 1);
+        const int row = y >= L.row0 ? (int)((y - L.row0) / L.rowh) : -1;
+        if (row >= 0 && row < n) {
+            const PhotoPanel::Row& r = g_photo.rows[row];
+            if (r.frac >= 0 && x >= L.vx) { g_pm.drag = row; slide(row); }
+            else {
+                g_photo_input.row = row;
+                if (r.action || x >= L.vx) g_photo_input.dir = r.action || x > (L.vx + L.x1) / 2 ? 1 : -1;
+            }
+        }
+    } else if (down && g_pm.drag >= 0 && g_pm.drag < n && (x != g_pm.x)) {
+        slide(g_pm.drag);
+    }
+    if (!down) g_pm.drag = -1;
+    g_photo_input.over = over || g_pm.drag >= 0;
+    g_pm.down = down;
+    g_pm.x = x;
+    g_pm.y = y;
+}
+
+void draw_photo(ImDrawList* dl, float W, float H) {
+    const PhotoPanel& p = g_photo;
+    if (!p.shown) return;
+    const PhotoLayout L = photo_layout(W, H);
+    const float S = L.S;
+    auto px = [](float v) { return std::floor(v + 0.5f); };
+    const ImU32 INKC = IM_COL32(26, 26, 26, 255), SOFT = IM_COL32(176, 176, 176, 255), HOT = IM_COL32(255, 51, 51, 255);
+    // title, with what the picture is doing
+    cell_light(dl, L.x0, L.y0, L.x1, px(L.y0 + 28 * S), S);
+    band(dl, L.x0, L.x0 + px(5 * S), L.y0, px(L.y0 + 28 * S), IM_COL32(211, 47, 47, 255));
+    cap_text(dl, 19 * S, L.x0 + 16 * S, L.y0 + 14 * S, INKC, "PHOTO MODE", S);
+    const std::string state = p.capturing ? "TAKING THE PHOTO" : p.progress >= 1 ? "READY" : p.progress > 0 ? "EXPOSING" : "LIVE VIEW";
+    cap_text(dl, 14 * S, L.x1 - 12 * S - cap_w(14 * S, state, S), L.y0 + 14 * S, p.progress >= 1 || p.capturing ? IM_COL32(211, 47, 47, 255) : IM_COL32(110, 110, 110, 255), state, S);
+    // tabs
+    const int nt = (int)p.tabs.size();
+    for (int i = 0; i < nt; i++) {
+        const float a = L.tab_x(i, nt), b = L.tab_x(i + 1, nt) - (i + 1 < nt ? px(2 * S) : 0);
+        if (i == p.tab) cell_slate(dl, a, L.tabs0, b, L.tabs1, S);
+        else cell_dark(dl, a, L.tabs0, b, L.tabs1, S);
+        cap_text(dl, 14 * S, (a + b - cap_w(14 * S, p.tabs[i], S)) / 2, (L.tabs0 + L.tabs1) / 2, i == p.tab ? WHITE : SOFT, p.tabs[i], S);
+    }
+    // rows
+    for (int i = 0; i < (int)p.rows.size(); i++) {
+        const PhotoPanel::Row& r = p.rows[i];
+        const float a = L.row_y(i), b = a + L.rowh - px(2 * S), cy = (a + b) / 2;
+        const bool sel = i == p.sel;
+        if (sel) cell_light(dl, L.x0, a, L.x1, b, S);
+        else cell_dark(dl, L.x0, a, L.x1, b, S);
+        if (sel) band(dl, L.x0, L.x0 + px(4 * S), a, b, IM_COL32(211, 47, 47, 255));
+        const ImU32 ink = sel ? INKC : WHITE;
+        if (r.action) {
+            cap_text(dl, 15 * S, (L.x0 + L.x1 - cap_w(15 * S, r.name, S)) / 2, cy, ink, r.name, S);
+            continue;
+        }
+        cap_text(dl, 15 * S, L.x0 + 14 * S, cy, ink, r.name, S);
+        if (r.frac >= 0) {   // slider under the value
+            const float ty = px(b - 7 * S), th = std::max(2.0f, px(2.5f * S)), k = px(L.sx0 + (L.sx1 - L.sx0) * std::clamp(r.frac, 0.0f, 1.0f));
+            cap_text(dl, 14 * S, (L.vx + L.x1 - cap_w(14 * S, r.value, S)) / 2, cy - 4 * S, ink, r.value, S);
+            band(dl, L.sx0, L.sx1, ty, ty + th, sel ? IM_COL32(150, 150, 150, 255) : IM_COL32(100, 100, 100, 255));
+            band(dl, L.sx0, k, ty, ty + th, HOT);
+            band(dl, k - px(2 * S), k + px(2 * S), ty - px(3 * S), ty + th + px(3 * S), ink);
+        } else {
+            dl->PushClipRect(ImVec2(L.vx, a), ImVec2(L.x1, b), true);
+            const float w = std::min(cap_w(15 * S, r.value, S), L.x1 - L.vx - 44 * S), mid = (L.vx + L.x1) / 2, d = 5 * S;
+            cap_text(dl, 15 * S, mid - w / 2, cy, ink, r.value, S);
+            dl->PopClipRect();
+            const ImU32 ac = sel ? IM_COL32(211, 47, 47, 255) : IM_COL32(120, 120, 120, 255);
+            dl->AddTriangleFilled(ImVec2(L.vx + 8 * S, cy), ImVec2(L.vx + 8 * S + d, cy - d), ImVec2(L.vx + 8 * S + d, cy + d), ac);
+            dl->AddTriangleFilled(ImVec2(L.x1 - 8 * S, cy), ImVec2(L.x1 - 8 * S - d, cy - d), ImVec2(L.x1 - 8 * S - d, cy + d), ac);
+        }
+    }
+    // the exposure's progress and the controls
+    float y = L.foot;
+    band(dl, L.x0, L.x1, y, y + px(4 * S), IM_COL32(38, 38, 38, 240));
+    band(dl, L.x0, px(L.x0 + (L.x1 - L.x0) * p.progress), y, y + px(4 * S), HOT);
+    y += px(8 * S);
+    static const std::pair<const char*, const char*> kPad[] = {
+        {"SQUARE", "take photo"}, {"TRIANGLE", "hide panel"}, {"CIRCLE", "exit"},     {"L1 / R1", "tab"},
+        {"STICKS", "move, look"}, {"L2 / R2", "down, up"},    {"L3", "move faster"}, {"R3", "level, no zoom"},
+        {"SELECT", "next car"}};
+    static const std::pair<const char*, const char*> kKeys[] = {
+        {"SPACE", "take photo"}, {"H", "hide panel"},      {"ESC", "exit"},     {"TAB", "tab"},
+        {"W A S D", "move"},     {"Q E", "down, up"},      {"SHIFT", "faster"}, {"R", "level, no zoom"},
+        {"F", "next car"},       {"MOUSE DRAG", "look"},   {"WHEEL", "zoom"}};
+    const auto* hint = p.keyboard ? kKeys : kPad;
+    const int nh = p.keyboard ? (int)std::size(kKeys) : (int)std::size(kPad), lines = (nh + 1) / 2;
+    const float hs = 13 * S, lh = 17 * S, y1 = px(y + lines * lh + 8 * S);
+    cell_dark(dl, L.x0, y, L.x1, y1, S);
+    for (int i = 0; i < nh; i++) {
+        float hx = i % 2 ? (L.x0 + L.x1) / 2 + 4 * S : L.x0 + 12 * S;
+        const float hy = y + 4 * S + lh * (i / 2 + 0.5f);
+        cap_text(dl, hs, hx, hy, WHITE, hint[i].first, S);
+        hx += cap_w(hs, hint[i].first, S) + 6 * S;
+        text(dl, F.medium, hs, ImVec2(hx, std::floor(hy - hs * 0.62f + 0.5f)), SOFT, hint[i].second);
+    }
 }
 
 // ------------------------------------------------------------------ FPS counter
@@ -2342,14 +2491,15 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
     sample_laptimes(now);
     sample_timing_tower(now);
     if (!win_w || !win_h) return false;
+    const bool photo = photo::active() && g_photo_on.load();   // the race's own graphics rest
     if (g_bar_active.load() && now - g_bar_at.load() > 500000) {   // no update: the race loop was left (menus)
         std::lock_guard lk(g_m);
         g_bar = {};
         g_bar_active = false;
         g_bar_input = {};
     }
-    const bool fps_on = g_fps_on.load();
-    const bool lap_on = g_lap_on.load() && g_lap.in_session;
+    const bool fps_on = g_fps_on.load() && !photo;
+    const bool lap_on = g_lap_on.load() && g_lap.in_session && !photo;
     const u64 pen_exp = g_pen_expires.load();
     const bool pen_was_active = g_pen_active.load();
     bool pen_on = pen_was_active && g_lap.in_session && (!pen_exp || now < pen_exp);
@@ -2362,7 +2512,7 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
     }
     const u64 mfd_until = g_mfd_popup_until.load();
     const u64 mfd_aid_until = g_mfd_aid_until.load();
-    const bool mfd_vis = g_mfd_visible.load() && g_lap.in_session;
+    const bool mfd_vis = g_mfd_visible.load() && g_lap.in_session && !photo;
     const bool mfd_on = mfd_vis && ((mfd_until && now < mfd_until) || (mfd_aid_until && now < mfd_aid_until) || g_mfd_tyre_code.load() != 0);
     if (g_mfd_visible.load() && !g_lap.in_session) {
         std::lock_guard lk(g_m);
@@ -2379,16 +2529,17 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
         if (!cover_since) cover_since = now;
         if (now - cover_since > 40000000) cover_on = g_cover = false;
     }
-    bool tv_on = tv_logo_name() && tv_logo_live(now) && !cover_on;
+    bool tv_on = tv_logo_name() && tv_logo_live(now) && !cover_on && !photo;
     if (tv_on && !g_tv.tried) tv_logo_load();
     tv_on = tv_on && !g_tv.src.empty();
     const bool speed_en = speed_mode() != 0;
     if (speed_en) update_speed(now);
-    const bool speed_on = speed_en && g_speed.visible;
+    const bool speed_on = speed_en && g_speed.visible && !photo;
+    pen_on = pen_on && !photo;
     const int tmode = g_tower_mode.load();
-    const bool tower_on = g_tower.in_race && g_tower.count > 0 &&
+    const bool tower_on = !photo && g_tower.in_race && g_tower.count > 0 &&
                           (tmode == 2 || (tmode == 1 && now < g_tower.auto_until_us));
-    if (!g_open.load() && !g_bar_active.load() && !fps_on && !lap_on && !speed_on && !tower_on && !pen_on && !mfd_on && !note_on && !cover_on && !tv_on)
+    if (!g_open.load() && !g_bar_active.load() && !photo && !fps_on && !lap_on && !speed_on && !tower_on && !pen_on && !mfd_on && !note_on && !cover_on && !tv_on)
         return false;
     std::lock_guard lk(g_m);
     static bool inited = false;
@@ -2399,12 +2550,18 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
         dialog = g_st.kind != Kind::None;   // (answered)
     }
     bool show_bar = false;
-    if (!dialog && g_bar_active.load()) {
+    bool show_photo = false;
+    if (!dialog && photo) {
+        if (!inited) { imgui_init(); inited = true; }
+        photo_mouse((float)win_w, (float)win_h);
+        show_photo = g_photo.shown;
+    }
+    if (!dialog && !photo && g_bar_active.load()) {
         if (!inited) { imgui_init(); inited = true; }   // (the layout measures text)
         bar_mouse((float)win_w, (float)win_h);
         show_bar = bar_visible((float)win_w, (float)win_h);
     }
-    if (!dialog && !show_bar && !fps_on && !lap_on && !speed_on && !tower_on && !pen_on && !mfd_on && !note_on && !cover_on && !tv_on) return false;
+    if (!dialog && !show_bar && !show_photo && !fps_on && !lap_on && !speed_on && !tower_on && !pen_on && !mfd_on && !note_on && !cover_on && !tv_on) return false;
     if (!inited) { imgui_init(); inited = true; }
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)win_w, (float)win_h);
@@ -2417,6 +2574,7 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
     if (tv_on && !dialog && !(show_bar && tv_logo_bottom())) draw_tv_logo(dl, (float)win_w, (float)win_h);
     if (dialog) draw(dl, (float)win_w, (float)win_h);
     else if (show_bar) draw_bar(dl, (float)win_w, (float)win_h);
+    else if (show_photo) draw_photo(dl, (float)win_w, (float)win_h);
     if (fps_on) draw_fps(dl, (float)win_w, (float)win_h);
     if (speed_on && !dialog) draw_speed(dl, (float)win_w, (float)win_h);
     if (lap_on && !dialog) draw_laptimes(dl, (float)win_w, (float)win_h);
@@ -2499,6 +2657,33 @@ void set_replay_bar(const ReplayBar& bar) {
     g_bar_active = bar.active;
     g_bar_at = time_usec();
     if (!bar.active) g_bar_input = {};
+}
+
+void set_photo_panel(const PhotoPanel& p) {
+    std::lock_guard lk(g_m);
+    g_photo = p;
+    if (!p.active) { g_photo_input = {}; g_pm = {}; }
+    g_photo_on = p.active;
+}
+PhotoPanelInput take_photo_input() {
+    std::lock_guard lk(g_m);
+    const PhotoPanelInput in = g_photo_input;
+    g_photo_input = {};
+    g_photo_input.over = in.over;
+    return in;
+}
+
+std::string driver_code(u32 entity) {
+    const u32 tl = mem::readable(0x100DB3B8, 4) ? ld32(0x100DB3B8) : 0;
+    if (!tl || !mem::readable(tl + 0x1AC8, 11 * 12) || !mem::readable(entity, 0x70)) return {};
+    for (u32 t = 0; t < 11; t++)
+        for (u32 s = 0; s < 2; s++) {
+            if (ld32(tl + 0x1AC8 + t * 12 + s * 4) != entity) continue;
+            char b[8] = {};
+            read_driver_code(ld32(entity + 0x6C), t * 2 + s, (ld32(entity + 0x64) & 2) != 0, b);
+            return b;
+        }
+    return {};
 }
 
 ReplayBarInput take_replay_input() {

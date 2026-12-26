@@ -47,6 +47,7 @@
 #include <cstdlib>
 
 #include "kernel.h"
+#include "photo.h"
 
 extern u32 g_ticks_per_frame_ea;   // loader.cpp: 0 in the original 30 fps mode
 
@@ -87,12 +88,16 @@ void stf(u32 ea, float v) { st32(ea, std::bit_cast<u32>(v)); }
 // code, low 48 bits; the same game data everywhere). Only the unblended draw: the game draws the same program again
 // later in the frame with alpha blending, compositing the layer drawn into 02190000 after the copy (the dynamic
 // shadows among it) back onto the scene; leaving that one out too lost the shadows.
+// Photo Mode also leaves out the water drops on the glass ("PostEffects: Rain Drops", a pass over the finished picture
+// that moves it: sample_smooth0 in rsx_common.cpp) unless its WATER ON LENS is on.
 bool gfx_skip_program(u64 fh, bool blend) {
+    if ((fh & 0xFFFFFFFFFFFFull) == 0xEE750EB96053ull && photo::dry_lens()) return true;
     return g_no_motion_blur && !blend && (fh & 0xFFFFFFFFFFFFull) == 0xAAA398817194ull;
 }
 
 // 0x447704: Post Effects -> Motion Blur.Enable
 bool motion_blur_get_hook(PPUContext& c) {
+    if (photo::active()) { c.r[3] = 0; return true; }   // (Photo Mode has its own)
     if (!g_no_motion_blur) return false;
     static bool logged = false;
     if (!logged) { logged = true; LOG_I("effects: motion blur off"); }
@@ -105,7 +110,7 @@ bool post_effects_hook(PPUContext& c) {
     static u32 cleared_in = 0;
     static u8 saved[3];
     static bool cleared[3];
-    const bool off[3] = {g_no_dof, g_no_bloom, g_no_light_rays};
+    const bool off[3] = {g_no_dof || photo::active(), g_no_bloom, g_no_light_rays};
     if (!off[0] && !off[1] && !off[2] && !cleared[0] && !cleared[1] && !cleared[2]) return false;
     static bool last[3];
     if (off[0] != last[0] || off[1] != last[1] || off[2] != last[2]) {

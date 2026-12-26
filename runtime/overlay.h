@@ -95,4 +95,32 @@ struct ReplayBarInput {
     bool toggle_pause = false;  // a click on the play / pause symbol
 };
 ReplayBarInput take_replay_input();   // what the mouse asked since the last call (and clears it)
+
+// ---- Photo Mode's panel (hle_photo.cpp): tabs, rows with values and sliders, the controls. While it is active none of the
+// race graphics above are drawn. The mouse picks tabs and rows and drags sliders.
+struct PhotoPanel {
+    struct Row {
+        std::string name, value;
+        float frac = -1;       // slider position 0..1, -1: a choice (arrows) or an action
+        bool action = false;
+    };
+    bool active = false;       // Photo Mode is on
+    bool shown = false;        // the panel is, too
+    bool keyboard = false;     // hints for the keyboard rather than the pad
+    bool capturing = false;    // a picture is being taken or written
+    int tab = 0, sel = 0;
+    std::vector<std::string> tabs;
+    std::vector<Row> rows;
+    float progress = 0;        // of the multiple exposure, 1 = finished
+};
+void set_photo_panel(const PhotoPanel& p);   // (any thread)
+struct PhotoPanelInput {
+    int tab = -1;          // a clicked tab
+    int row = -1;          // a clicked row, with either
+    float frac = -1;       //   the slider's new position, or
+    int dir = 0;           //   the next (+1) or previous (-1) choice, +1 for an action
+    bool over = false;     // the mouse is over the panel (its left button does not turn the camera)
+};
+PhotoPanelInput take_photo_input();
+std::string driver_code(u32 entity);   // "HAM": of a race car's entity, "" when unknown
 }  // namespace overlay

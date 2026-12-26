@@ -214,6 +214,11 @@ bool nv0039_transfer(u32 sub, u32 mm, Nv0039& x);    // NV0039 BUFFER_NOTIFY: tr
 
 const char* tex_decode_glsl();
 const char* present_glsl();
+// Photo Mode (photo.h): the samples' average and the finished look. Constants u_c[6] (vec4) as PhotoConsts, and u_gamma
+const char* photo_acc_glsl();
+const char* photo_out_glsl();
+struct PhotoConsts { float p[4], win[4], a[4], lift[4], gain[4], gma[4]; };
+void photo_look_consts(PhotoConsts& c, float aspect);
 
 // Vulkan dialect of the translators: the same programs with their uniforms in buffers, sampled through descriptor
 // arrays. Set before translating; off, the output is what the OpenGL renderer has always compiled.

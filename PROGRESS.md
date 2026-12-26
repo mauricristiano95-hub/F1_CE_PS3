@@ -1412,3 +1412,15 @@ in seconds) and a Watch a race session: paused frames differ only by a sub-pixel
 - Checked hidden: 0 green frames with the fix, 30 and 60 fps before it both had them; OpenGL never did; San Marino races with MSAA 4x and off still 30 fps.
 - Open: the reported white flash after re-opening the room was not reproduced (old build, about 15 openings, one of them with every frame captured). The scene luminance is stable there (target 3..7, rate 0.25).
 - `F1CE_EXPOSURE_LOG=2` logs every frame, with the adaptation rate.
+
+## Photo Mode (2026-12-25)
+
+- Entry: PHOTO MODE row (second) in the race pause and replay menus (Lua: `G.photoRow` in `kSettingsPatch`, bridge `os.getenv("F1CE_PHOTO:<what>")`), L3 or P in a replay or an F1 TV race, P in the pause menu. Circle, Start, Esc, Backspace or P leaves; its button does not reach the game (`pad_filter`) or the replay bar (`replay_latch`). Scripts that reach a pause menu row by counting: every row after CONTINUE is one further down.
+- Freeze: `photo::ticks` in `replay_ticks_probe` makes the main loop run 0 ticks. The cars' matrices and wheel angles are written for each sample and restored on leaving; `F1CE_PHOTO_LOG=1` compares every car's 0x1390 bytes with those before (0 words differ; in a replay +0x1374, the audio thread's read index, may).
+- Camera: `photo_view_hook` on 0x2CED34 replaces the PlayerCam's output; the PlayerCam runs as the chase camera (id 0) so that the car is drawn as seen from outside.
+- Motion blur and depth of field are a real multiple exposure (40, 96 or 240 frames averaged in linear light), so wheels, turning cars and foreground blur are right without a depth or velocity buffer. The game's own motion blur and depth of field are off meanwhile. While sampling, vblank runs at 240 Hz and most frames are not presented: about 1.4 s for 96 samples.
+- Exposure: the scene luminance is set directly (`photo::exposure`), capped at twice the track's, since the game's adaptation made cars against the sun black.
+- Hidden: the game's interface (blended draws without depth test on display buffers), the driving line (bit 0x10 of the halfword *(0x101108A4) + 0x58, read only by the track's render 0x2FB3A4) and the water drops on the glass (program 8213ee750eb96053) unless WATER ON LENS is on.
+- OpenGL pitfall: the colour surfaces are sRGB textures and `texelFetch` ignores `GL_SKIP_DECODE_EXT`; the exposure shader reads them with `textureLod` at texel centres.
+- Checked hidden, both renderers: pause, replay with and without Advanced Replay Mode, F1 TV Watch a race, Time Trial, heavy rain, 30 and 60 fps, 21:9, internal resolution 2x with MSAA 4x, pad, keyboard and mouse, race continued afterwards. User OK 2026-12-25; not tried on a Steam Deck.
+- Known: `F1CE_REPLAY_LOG=1` crashed at the start of a replay (`log_world` follows unknown pointers; older than Photo Mode, debug log only).

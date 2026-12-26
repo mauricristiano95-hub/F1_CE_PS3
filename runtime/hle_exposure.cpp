@@ -22,6 +22,7 @@
 
 #include "../launcher/ini.h"
 #include "kernel.h"
+#include "photo.h"
 
 void ingame_setting_note(const char* key, const char* v);   // hle_settings.cpp
 
@@ -89,6 +90,7 @@ void exposure_probe(PPUContext& c) {
     const u32 env = (u32)c.r[31];
     const float geom = ldf32(env + 16), target = (float)c.f[13].d, r = g_range.load(std::memory_order_relaxed);
     if (r > 0.0f && geom > 0.0f && target > geom * r) c.f[13].d = (double)(geom * r);
+    photo::exposure(c.f[13].d, c.f[12].d, geom, r);   // Photo Mode's own (f12: the adapted L)
     static const int log = getenv("F1CE_EXPOSURE_LOG") ? atoi(getenv("F1CE_EXPOSURE_LOG")) : 0;
     if (log) {
         static u64 last = 0;

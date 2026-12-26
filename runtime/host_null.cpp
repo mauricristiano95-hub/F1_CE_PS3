@@ -21,6 +21,8 @@ void request_quit() {}
 bool audio_push(const float*, u32) { return true; }
 int audio_queued_ms() { return -1; }
 MouseState mouse_state() { return {}; }
+PhotoInput photo_input() { return {}; }
+bool save_png(const char*, const u32*, u32, u32) { return false; }
 void present(u32 ea, u32 pitch, u32 width, u32 height) {
     static u32 frames = 0;
     if (++frames % 60 == 1) LOG_I("present #%u: fb %08x %ux%u pitch %u", frames, ea, width, height, pitch);
@@ -50,6 +52,10 @@ void set_penalty_banner(const PenaltyBanner&) {}
 void set_mfd_state(const MfdState&) {}
 void set_replay_bar(const ReplayBar&) {}
 ReplayBarInput take_replay_input() { return {}; }
+void set_photo_panel(const PhotoPanel&) {}
+PhotoPanelInput take_photo_input() { return {}; }
+std::string driver_code(u32) { return {}; }
+void show_note(const std::string&, u64) {}
 int save_list(SaveMode, const std::vector<SaveEntry>&, int) { return UNAVAILABLE; }
 bool message(const std::string&) { return false; }
 }  // namespace overlay
