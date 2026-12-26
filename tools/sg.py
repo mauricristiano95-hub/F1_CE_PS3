@@ -2286,10 +2286,12 @@ def import_meshes(data: bytes, objects, log=print, ref: bytes = None, only=None,
             log(f'{path}: not in the file: removed (empty placeholder)')
             if changed is not None:
                 changed.append(path)
-    for parent, blobs, _ in adds.values():
-        if blobs:
-            edits += [(parent.count_at, parent.count_at + 4, struct.pack('>I', len(parent.children) + len(blobs))),
-                      (parent.children_end, parent.children_end, b''.join(blobs))]
+    # a node that is its parent's last child ends where the parent's children end (nose.fwing in many cars' low detail
+    # levels): the deeper node's new parts go in first there, else each takes the other's (2026-12-26: the nose under
+    # fwing and the front wing under nose, both out of place in the game)
+    for parent, blobs, _ in sorted((a for a in adds.values() if a[1]), key=lambda a: -a[0].offset):
+        edits += [(parent.count_at, parent.count_at + 4, struct.pack('>I', len(parent.children) + len(blobs))),
+                  (parent.children_end, parent.children_end, b''.join(blobs))]
     out = bytearray()
     p = 0
     for start, end, repl in sorted(edits, key=lambda e: e[:2]):
