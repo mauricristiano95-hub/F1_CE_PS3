@@ -1262,6 +1262,7 @@ def obj_materials(text, base_dir=None):
     return out
 
 
+ALPHA_OPAQUE = 200      # a picture whose alpha never goes below this is opaque (stray 229-254 pixels of an image editor)
 _material_textures = {}     # (sha1 of the image or colour, size, alpha, upright) -> GTF bytes (one encoding per build)
 TEXTURE_CEILING = 2048      # no picture of a season pack is bigger (gtf.shrink halves PNGs, a .dds loses its top mips)
 MAX_TEXTURE = TEXTURE_CEILING   # new materials' pictures are halved down to this size (pack.ini max_texture_size)
@@ -1269,8 +1270,8 @@ MAX_TEXTURE = TEXTURE_CEILING   # new materials' pictures are halved down to thi
 
 def material_texture(info):
     """(GTF bytes, alpha) of a material from gltf_materials / obj_materials: its image (any size; DXT5 when it has
-    alpha, DXT1 otherwise), else an 8x8 texture of its colour. Stored upside down as the game's textures, except
-    for an OBJ ('upright'): its game UVs (1 - v) already address an upright image, as the exported OBJs address the
+    alpha (a pixel below ALPHA_OPAQUE), DXT1 otherwise), else an 8x8 texture of its colour. Stored upside down as the
+    game's textures, except for an OBJ ('upright'): its game UVs (1 - v) already address an upright image, as the exported OBJs address the
     upside-down DDS copies (2026-12-05: Renault R27 livery PNGs were drawn flipped)."""
     import hashlib
     if info['png']:
@@ -1278,7 +1279,12 @@ def material_texture(info):
     else:
         w = h = 8
         px = bytes(info['color']) * 64
-    alpha = info['alpha'] or any(a < 255 for a in px[3::4])
+    low = min(px[3::4])
+    alpha = info['alpha'] or low < ALPHA_OPAQUE
+    if not alpha and low < 255:
+        px = bytearray(px)
+        px[3::4] = b'\xff' * (w * h)
+        px = bytes(px)
     upright = info.get('upright', False)
     key = (hashlib.sha1(px).hexdigest(), w, h, alpha, upright, MAX_TEXTURE)
     if key not in _material_textures:
@@ -1831,10 +1837,13 @@ def simple_car_parts(data: bytes, objects, lod, ref: bytes = None, log=print):
     root = f'carparts.{lod}'
     if root not in nodes:
         return None
-    by_path, by_name = mesh_paths(SceneGraph(data))
+    by_path, _ = mesh_paths(SceneGraph(data))
+    # bare names count in this detail level only: the car's other files may use the same object names, and their parts
+    # are in the model by now (2026-12-26, RB3: the lod1 and lod2 files replaced the new lod0)
+    own = {p.rsplit('.', 1)[1] for p in by_path if p.startswith(f'{root}.')}
     for name in objects:
         key = re.sub(r'\.\d{3}$', '', name or '')
-        if key in by_path or key.split('.')[-1] in by_name:
+        if key in by_path or key.split('.')[-1] in own:
             return None
     movable = {}        # simple key -> the shallowest node path of that name in the branch
     for p in sorted((p for p in nodes if p.startswith(f'{root}.')), key=lambda p: p.count('.')):
@@ -2036,6 +2045,10 @@ def import_meshes(data: bytes, objects, log=print, ref: bytes = None, only=None,
             if len(longer) == 1:
                 key = longer[0]
                 hit = by_path[key]
+        # a part of one detail level never replaces a part of the same name in another one
+        level = re.match(r'carparts\.lod\d+\.', key)
+        if hit is not None and level and not path_of[id(hit[0])].startswith(level.group(0)):
+            hit = None
         plan.append((name, key, hit, obj))
     # new objects without a parent in their name go where the matched ones are
     common = []
