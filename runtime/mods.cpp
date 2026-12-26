@@ -656,21 +656,33 @@ const std::map<std::string, u32>& mods::engine_values() {
     return v;
 }
 
-// Driver 3-letter abbreviations from the active season pack's entities.bin (update.wad preferred over offline.wad).
+// Driver 3-letter abbreviations from the active season pack's entities.bin.
+// Prefer DATABASE/ (Content Manager / season_pack.py output) over MAPS/ (track mods often ship a stock-2006
+// MAPS/update.wad/entities.bin alongside DATABASE/offline.wad/entities.bin), and offline.wad over update.wad
+// to match the archive the game loads.
 const std::map<u32, std::string>& mods::driver_codes() {
     static const std::map<u32, std::string> v = [] {
         std::map<u32, std::string> codes;
         const auto& ix = index();
         const u32 h_ent = mods::name_hash("entities.bin");
+        const stdfs::path root = season_pack_root();
+        auto is_from_database = [&](const stdfs::path& p) {
+            if (root.empty()) return false;
+            const stdfs::path rel = p.lexically_relative(root);
+            return !rel.empty() && lower(PATH_STR(*rel.begin())) == "database";
+        };
         stdfs::path ent_path;
-        for (const char* wad_name : {"update.wad", "offline.wad"}) {
-            auto wit = ix.wads.find(wad_name);
-            if (wit == ix.wads.end()) continue;
-            auto fit = wit->second.find(h_ent);
-            if (fit != wit->second.end()) {
-                ent_path = fit->second;
-                break;
+        for (const bool want_db : {true, false}) {
+            for (const char* wad_name : {"offline.wad", "update.wad"}) {
+                auto wit = ix.wads.find(wad_name);
+                if (wit == ix.wads.end()) continue;
+                auto fit = wit->second.find(h_ent);
+                if (fit != wit->second.end() && (!want_db || is_from_database(fit->second))) {
+                    ent_path = fit->second;
+                    break;
+                }
             }
+            if (!ent_path.empty()) break;
         }
         if (ent_path.empty()) return codes;
         FILE* f = open_read(ent_path);
@@ -716,7 +728,8 @@ const std::map<u32, std::string>& mods::driver_codes() {
             pos = pool_start + pool_sz + 8;
         }
         if (!codes.empty()) {
-            LOG_I("mods: driver abbreviations from the season pack: %zu drivers", codes.size());
+            const stdfs::path rel = root.empty() ? ent_path : ent_path.lexically_relative(root);
+            LOG_I("mods: driver abbreviations from %s: %zu drivers", PATH_STR(rel).c_str(), codes.size());
         }
         return codes;
     }();
