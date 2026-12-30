@@ -413,8 +413,9 @@ void number_drivers() {
     int n = 0;
     for (Json* d : rows_of(DRIVERS)) (*d)["order"] = Json::integer(n++);
 }
+const char* const kAddTeamId = "__add_team__";
 void move(int s, int step) {
-    if (s == TEAMS) move_row("teams", A.season.race_teams, A.sel[s], step);
+    if (s == TEAMS && A.sel[s] != kAddTeamId) move_row("teams", A.season.race_teams, A.sel[s], step);
     if (s == DRIVERS && move_row("drivers", A.season.race_drivers, A.sel[s], step)) number_drivers();
     g_scroll_list = true;
 }
@@ -747,18 +748,252 @@ void shifts_note(const std::string& tid) {
     }
 }
 
+bool g_team_busy = false;
+struct AddTeamForm {
+    std::string team_id = "NewTeam";
+    std::string team_name = "New Team";
+    std::string full_name = "New Team F1";
+    int donor_idx = 8;
+    int restore_idx = 0;
+    std::string d1_id = "ndriver1", d1_first = "Driver", d1_last = "One", d1_abbr = "DRO";
+    std::string d2_id = "ndriver2", d2_first = "Driver", d2_last = "Two", d2_abbr = "DRT";
+    void reset() {
+        team_id = "NewTeam";
+        team_name = "New Team";
+        full_name = "New Team F1";
+        donor_idx = 8;
+        restore_idx = 0;
+        d1_id = "ndriver1"; d1_first = "Driver"; d1_last = "One"; d1_abbr = "DRO";
+        d2_id = "ndriver2"; d2_first = "Driver"; d2_last = "Two"; d2_abbr = "DRT";
+    }
+};
+AddTeamForm g_add_team;
+
+void do_remove_team(const std::string& team_id) {
+    if (team_id.empty() || !pack() || !pack()->season || g_team_busy) return;
+    if (A.dirty && !save()) return;
+    if (usrdir().empty()) {
+        message("Remove team", "Choose the game folder first (removing a team needs the stock offline.wad).");
+        return;
+    }
+    Json req = Json::object();
+    req["cmd"] = Json::string("team_remove");
+    req["game"] = Json::string(A.game_dir);
+    req["pack"] = Json::string(pack()->path);
+    req["team"] = Json::string(team_id);
+    g_team_busy = true;
+    const int index = A.cur;
+    backend::request(req, [index, team_id](const Reply& r) {
+        g_team_busy = false;
+        if (index != A.cur) return;
+        for (const std::string& l : r.log) log(l);
+        if (!r.ok) {
+            message("Remove team", "Team could not be removed:\n\n" + r.error);
+            return;
+        }
+        const int tc = r.result.get("team_count") ? (int)r.result.get("team_count")->num() : 0;
+        const int dc = r.result.get("driver_count") ? (int)r.result.get("driver_count")->num() : 0;
+        const std::string nm = r.result.str("name", team_id);
+        if (A.sel[TEAMS] == team_id) A.sel[TEAMS].clear();
+        reload_pack();
+        toast("Removed " + nm + " (" + std::to_string(tc) + " teams / " + std::to_string(dc) + " cars)");
+    });
+}
+
+void ask_remove_team(const std::string& team_id) {
+    if (team_id.empty() || team_id == kAddTeamId || A.season.race_teams.size() <= 10 || g_team_busy) return;
+    const Json* t = find_row("teams", team_id);
+    const std::string nm = t ? team_name(*t) : team_id;
+    const std::string d1 = t ? t->str("driver1") : "";
+    const std::string d2 = t ? t->str("driver2") : "";
+    const size_t n = A.season.race_teams.size();
+    std::string msg = "Remove " + nm + " (" + team_id + ") from this pack?\n\n";
+    msg += "This removes the team, its car, and its 2 drivers";
+    if (!d1.empty() || !d2.empty()) msg += " (" + d1 + ", " + d2 + ")";
+    msg += ", changing the grid from " + std::to_string(n) + " teams (" + std::to_string(n * 2) + " cars) to " +
+           std::to_string(n - 1) + " teams (" + std::to_string((n - 1) * 2) + " cars).\n\n"
+           "Its editable files will be archived inside .removed_teams/" + team_id + " so you can restore it later.";
+    confirm("Remove team", msg, "Remove", [team_id] { do_remove_team(team_id); });
+}
+
+void do_restore_team(const std::string& team_id) {
+    if (team_id.empty() || !pack() || !pack()->season || g_team_busy) return;
+    if (A.dirty && !save()) return;
+    if (usrdir().empty()) {
+        message("Restore team", "Choose the game folder first (restoring a team needs the stock offline.wad).");
+        return;
+    }
+    Json req = Json::object();
+    req["cmd"] = Json::string("team_restore");
+    req["game"] = Json::string(A.game_dir);
+    req["pack"] = Json::string(pack()->path);
+    req["team"] = Json::string(team_id);
+    g_team_busy = true;
+    const int index = A.cur;
+    backend::request(req, [index, team_id](const Reply& r) {
+        g_team_busy = false;
+        if (index != A.cur) return;
+        for (const std::string& l : r.log) log(l);
+        if (!r.ok) {
+            message("Restore team", "Team could not be restored:\n\n" + r.error);
+            return;
+        }
+        const int tc = r.result.get("team_count") ? (int)r.result.get("team_count")->num() : 0;
+        const int dc = r.result.get("driver_count") ? (int)r.result.get("driver_count")->num() : 0;
+        const std::string nm = r.result.str("name", team_id);
+        A.sel[TEAMS] = r.result.str("team", team_id);
+        reload_pack();
+        toast("Restored " + nm + " (" + std::to_string(tc) + " teams / " + std::to_string(dc) + " cars)");
+    });
+}
+
+void do_add_custom_team() {
+    if (!pack() || !pack()->season || g_team_busy) return;
+    if (A.dirty && !save()) return;
+    if (usrdir().empty()) {
+        message("Add team", "Choose the game folder first (adding a team needs the stock offline.wad).");
+        return;
+    }
+    const auto& donors = A.season.donor_teams;
+    const std::string donor = (g_add_team.donor_idx >= 0 && g_add_team.donor_idx < (int)donors.size())
+                                  ? donors[g_add_team.donor_idx]
+                                  : std::string("Midland");
+    Json req = Json::object();
+    req["cmd"] = Json::string("team_add");
+    req["game"] = Json::string(A.game_dir);
+    req["pack"] = Json::string(pack()->path);
+    req["team_id"] = Json::string(trim(g_add_team.team_id));
+    req["team_name"] = Json::string(trim(g_add_team.team_name));
+    req["full_name"] = Json::string(trim(g_add_team.full_name));
+    req["donor_id"] = Json::string(donor);
+    req["d1_id"] = Json::string(trim(g_add_team.d1_id));
+    req["d1_first"] = Json::string(trim(g_add_team.d1_first));
+    req["d1_last"] = Json::string(trim(g_add_team.d1_last));
+    req["d1_abbr"] = Json::string(trim(g_add_team.d1_abbr));
+    req["d2_id"] = Json::string(trim(g_add_team.d2_id));
+    req["d2_first"] = Json::string(trim(g_add_team.d2_first));
+    req["d2_last"] = Json::string(trim(g_add_team.d2_last));
+    req["d2_abbr"] = Json::string(trim(g_add_team.d2_abbr));
+    g_team_busy = true;
+    const int index = A.cur;
+    backend::request(req, [index](const Reply& r) {
+        g_team_busy = false;
+        if (index != A.cur) return;
+        for (const std::string& l : r.log) log(l);
+        if (!r.ok) {
+            message("Add team", "Team could not be added:\n\n" + r.error);
+            return;
+        }
+        const int tc = r.result.get("team_count") ? (int)r.result.get("team_count")->num() : 0;
+        const int dc = r.result.get("driver_count") ? (int)r.result.get("driver_count")->num() : 0;
+        const std::string tid = r.result.str("team");
+        const std::string nm = r.result.str("name", tid);
+        if (!tid.empty()) A.sel[TEAMS] = tid;
+        reload_pack();
+        toast("Added " + nm + " (" + std::to_string(tc) + " teams / " + std::to_string(dc) + " cars)");
+    });
+}
+
+void add_team_detail(int next_team_num) {
+    const size_t n = A.season.race_teams.size();
+    detail_header("Add Team " + std::to_string(next_team_num),
+                  "Expand grid from " + std::to_string(n) + " teams (" + std::to_string(n * 2) + " cars) to " +
+                      std::to_string(n + 1) + " teams (" + std::to_string((n + 1) * 2) + " cars)",
+                  std::to_string(n) + " / 12 TEAMS");
+
+    if (A.season.restorable_teams.type == Json::ARR && !A.season.restorable_teams.a.empty()) {
+        group_title("Restore a removed team",
+                    "Bring back a removed stock team or a previously archived team with its saved liveries and drivers.");
+        std::vector<std::string> labels, ids;
+        for (const Json& rt : A.season.restorable_teams.a) {
+            const std::string id = rt.str("id");
+            const std::string nm = rt.str("name", id);
+            const bool arch = rt.get("archived") && rt.get("archived")->b;
+            labels.push_back(nm + " (" + id + ")" + (arch ? "  — archived edits" : "  — stock"));
+            ids.push_back(id);
+        }
+        if (g_add_team.restore_idx >= (int)ids.size()) g_add_team.restore_idx = 0;
+        Grid gr = grid_begin(2, 320);
+        grid_cell(gr);
+        field_combo("##restore_team_sel", "Removed team", labels, g_add_team.restore_idx);
+        grid_end(gr);
+        Row rr;
+        if (rr("restore_team_btn", "Restore team", Btn::PRIMARY,
+               "Restore this team, its car, and its 2 drivers into the active grid", !g_team_busy)) {
+            do_restore_team(ids[g_add_team.restore_idx]);
+        }
+        ImGui::Dummy(ImVec2(0, 12 * S));
+    }
+
+    group_title("Add a new custom team",
+                "Clones a stock 2006 donor chassis, steering wheel, pit crew, physics, and 2 driver slots into isolated pack files.");
+    const auto& donors = A.season.donor_teams;
+    if (g_add_team.donor_idx < 0 || g_add_team.donor_idx >= (int)donors.size()) {
+        g_add_team.donor_idx = 0;
+        for (size_t i = 0; i < donors.size(); i++)
+            if (donors[i] == "Midland") { g_add_team.donor_idx = (int)i; break; }
+    }
+    Grid g = grid_begin(3, 240);
+    grid_cell(g); field_text("##add_tid", "Team ID (no spaces)", g_add_team.team_id, false);
+    grid_cell(g); field_text("##add_tname", "Team name", g_add_team.team_name, false);
+    grid_cell(g); field_text("##add_tfull", "Full team name", g_add_team.full_name, false);
+    if (!donors.empty()) {
+        grid_cell(g);
+        field_combo("##add_donor", "Donor 2006 chassis", donors, g_add_team.donor_idx);
+    }
+    grid_end(g);
+
+    group_title("Driver 1");
+    Grid gd1 = grid_begin(4, 180);
+    grid_cell(gd1); field_text("##add_d1_id", "Driver 1 ID", g_add_team.d1_id, false);
+    grid_cell(gd1); field_text("##add_d1_first", "First name", g_add_team.d1_first, false);
+    grid_cell(gd1); field_text("##add_d1_last", "Last name", g_add_team.d1_last, false);
+    grid_cell(gd1); field_text("##add_d1_abbr", "3-letter abbr", g_add_team.d1_abbr, false);
+    grid_end(gd1);
+
+    group_title("Driver 2");
+    Grid gd2 = grid_begin(4, 180);
+    grid_cell(gd2); field_text("##add_d2_id", "Driver 2 ID", g_add_team.d2_id, false);
+    grid_cell(gd2); field_text("##add_d2_first", "First name", g_add_team.d2_first, false);
+    grid_cell(gd2); field_text("##add_d2_last", "Last name", g_add_team.d2_last, false);
+    grid_cell(gd2); field_text("##add_d2_abbr", "3-letter abbr", g_add_team.d2_abbr, false);
+    grid_end(gd2);
+
+    Row row;
+    if (row("add_custom_team_btn", "Add team to grid", Btn::PRIMARY,
+            "Clone the donor chassis and add this team + its 2 drivers to the mod pack", !g_team_busy)) {
+        do_add_custom_team();
+    }
+    note("Supported grid sizes: 10 teams (20 cars, 5-car Q1/Q2 knockouts), 11 teams (22 cars, stock 6-car knockouts), "
+         "and 12 teams (24 cars, 7-car knockouts). The new team gets its own isolated livery, 3D model folder, steering wheel, "
+         "pit crew, physics, and driver figures so edits never collide with the donor team.");
+}
+
 void team_detail(int s, Json& t) {
     const std::string id = t.str("id"), prefix = std::to_string(s) + "|" + id + "|";
     std::string sub = id;
+    std::string badge;
     if (s == TEAMS) {
         for (const char* k : {"driver1", "driver2"}) {
             const Json* d = find_row("drivers", t.str(k));
             sub += std::string("   ·   ") + (d ? d->str("display_name", t.str(k)) : t.str(k));
         }
+        const size_t nt = A.season.race_teams.size();
+        badge = std::to_string(nt) + " TEAMS · " + std::to_string(nt * 2) + " CARS";
     } else {
         sub += "   ·   classic car: its order is fixed, its driver is in Extra Drivers";
     }
-    detail_header(team_name(t), sub);
+    detail_header(team_name(t), sub, badge);
+    if (s == TEAMS) {
+        Row tr;
+        const bool can_rm = A.season.race_teams.size() > 10 && !g_team_busy;
+        if (tr("rm_team_top", "Remove team from grid", Btn::LIGHT,
+               can_rm ? "Remove this team, its car, and its 2 drivers (minimum 10 teams)"
+                      : "Minimum grid size is 10 teams (20 cars)",
+               can_rm))
+            ask_remove_team(id);
+        ImGui::Dummy(ImVec2(0, 4 * S));
+    }
     group_title("Team");
     Grid g = grid_begin(3, 260);
     for (const auto& [key, label] : TEAM_FIELDS) {
@@ -2019,7 +2254,10 @@ bool section_visible(int s) {
     if (!p) return false;
     return p->season ? s != HELMETS && s != LIVERY : s == HELMETS || s == LIVERY;
 }
-void forms_reset() { g_fields.clear(); }
+void forms_reset() {
+    g_fields.clear();
+    g_add_team.reset();
+}
 bool forms_valid(std::string* what) {
     for (const auto& [k, st] : g_fields)
         if (st.invalid) {
@@ -2056,8 +2294,10 @@ void page_keys(int s) {
                     ids.push_back(std::string(kind[0] == 'd' ? "d:" : kind[1] == 'e' ? "t:" : "r:") + e.str("id"));
         ids.push_back("o:other");
     }
-    else
+    else {
         for (const Json* r : rows_of(s)) ids.push_back(r->str("id"));
+        if (s == TEAMS && A.season.race_teams.size() < 12) ids.push_back(kAddTeamId);
+    }
     if (ids.empty()) return;
     const int at = (int)(std::find(ids.begin(), ids.end(), A.sel[s]) - ids.begin());
     const int n = std::clamp((at >= (int)ids.size() ? 0 : at) + d + page, 0, (int)ids.size() - 1);
@@ -2113,14 +2353,34 @@ void page(int s, float x0, float y0, float x1, float y1) {
                 rows.push_back({team_name(*r), id});
             }
         }
+        if (s == TEAMS && A.season.race_teams.size() < 12) {
+            ids.push_back(kAddTeamId);
+            rows.push_back({"+ Team " + std::to_string(A.season.race_teams.size() + 1) + " (Empty)",
+                            "Add or restore a team (10–12 teams)", "Empty"});
+        }
     }
+    std::string dynamic_help;
     if (s == TEAMS) {
         buttons = [s] {
             Row row;
-            if (row("up", "Move up", Btn::LIGHT, "Alt+Up")) move(s, -1);
-            if (row("down", "Move down", Btn::LIGHT, "Alt+Down")) move(s, 1);
+            const bool real_sel = !A.sel[TEAMS].empty() && A.sel[TEAMS] != kAddTeamId;
+            if (row("up", "Up", Btn::LIGHT, "Move up (Alt+Up)", real_sel)) move(s, -1);
+            if (row("down", "Down", Btn::LIGHT, "Move down (Alt+Down)", real_sel)) move(s, 1);
+            if (row("add_team", "+ Add", Btn::PRIMARY,
+                    "Add a new custom team or restore a removed team (max 12 teams)",
+                    A.season.race_teams.size() < 12 && !g_team_busy)) {
+                A.sel[TEAMS] = kAddTeamId;
+                g_scroll_list = true;
+            }
+            if (row("rm_team", "Remove", Btn::LIGHT,
+                    "Remove the selected team and its 2 drivers (min 10 teams)",
+                    real_sel && A.season.race_teams.size() > 10 && !g_team_busy))
+                ask_remove_team(A.sel[TEAMS]);
         };
-        help = "Order of the teams in the menus and the pit lane. Save and Build to apply.";
+        const size_t nt = A.season.race_teams.size();
+        dynamic_help = std::to_string(nt) + " teams (" + std::to_string(nt * 2) +
+                       " cars). Order in menus and pit lane; add or remove teams (10–12). Save and Build to apply.";
+        help = dynamic_help.c_str();
     } else if (s == DRIVERS) {
         buttons = [s] {
             Row row;
@@ -2128,7 +2388,9 @@ void page(int s, float x0, float y0, float x1, float y1) {
             if (row("down", "Down", Btn::LIGHT, "Move down (Alt+Down)")) move(s, 1);
             if (row("arrange", "By team", Btn::LIGHT, "Arrange by team: driver 1 and driver 2 of the first team, ...")) arrange_drivers();
         };
-        help = "Order of the 22 race drivers on the entry list, and in the standings before the first race. Save and Build to apply.";
+        dynamic_help = "Order of the " + std::to_string(A.season.race_drivers.size()) +
+                       " race drivers on the entry list, and in the standings before the first race. Save and Build to apply.";
+        help = dynamic_help.c_str();
     } else if (s == CLASSIC) {
         help = "The classic cars: their order is fixed, their drivers are in the Extra Drivers tab.";
     } else if (s == CREW) {
@@ -2170,6 +2432,10 @@ void page(int s, float x0, float y0, float x1, float y1) {
             crew_detail(ids[sel]);
             ImGui::PopID();
         }
+        return detail_end();
+    }
+    if (s == TEAMS && sel >= 0 && ids[sel] == kAddTeamId) {
+        add_team_detail((int)A.season.race_teams.size() + 1);
         return detail_end();
     }
     const char* sec_key = s == DRIVERS || s == EXTRA ? "drivers" : s == TRACKS ? "tracks" : "teams";
