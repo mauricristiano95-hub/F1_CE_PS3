@@ -596,9 +596,18 @@ def apply(d, js) -> int:
         for kname, fvals in sec_obj.items():
             if not isinstance(fvals, dict):
                 continue
-            rec = sections[sec_idx]['records'].get(name_key(kname))
+            k = name_key(kname)
+            rec = sections[sec_idx]['records'].get(k)
             if rec is None:
-                continue
+                if top_key == 'track_physics' and sections[sec_idx]['records']:
+                    tmpl = sections[sec_idx]['records'].get(name_key('suzuka')) or next(
+                        iter(sections[sec_idx]['records'].values())
+                    )
+                    rec = bytearray(tmpl)
+                    sections[sec_idx]['records'][k] = rec
+                    changed += 1
+                else:
+                    continue
             for name, (w, n, dt) in fields.items():
                 v = fvals.get(name)
                 if v is None:
@@ -675,6 +684,33 @@ def apply(d, js) -> int:
         changed += tail_changed
 
     return changed
+
+
+def upsert_track_physics(base_bin: bytes, track_key: str, base_key: str = 'suzuka',
+                         donor_bin: bytes | None = None) -> bytes:
+    """Ensure section 7 (track_physics) contains track_key, copying from donor_bin if present, else cloning base_key."""
+    d = parse(base_bin)
+    recs = d['sections'][7]['records']
+    k = name_key(track_key)
+    donor_rec = None
+    if donor_bin is not None:
+        dd = parse(donor_bin)
+        drecs = dd['sections'][7]['records']
+        if k in drecs:
+            donor_rec = bytearray(drecs[k])
+    if donor_rec is not None:
+        recs[k] = donor_rec
+    elif k not in recs:
+        tmpl = recs.get(name_key(base_key)) or recs.get(name_key('suzuka')) or next(iter(recs.values()))
+        recs[k] = bytearray(tmpl)
+    return build(d)
+
+
+def remove_track_physics(base_bin: bytes, track_key: str) -> bytes:
+    """Remove track_key from section 7 (track_physics) if present."""
+    d = parse(base_bin)
+    d['sections'][7]['records'].pop(name_key(track_key), None)
+    return build(d)
 
 
 def main(argv):
