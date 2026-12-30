@@ -215,6 +215,16 @@ void loaded(const Reply& r, int index) {
     if (const Json* v = res.get("engine_own")) s.engine_own = *v;
     if (const Json* v = res.get("tracks_meta")) s.tracks_meta = *v;
     if (const Json* v = res.get("stock_tracks")) s.stock_tracks = *v;
+    s.stock_track_ids = strings_of(res.get("stock_track_ids"));
+    if (s.stock_track_ids.empty() && s.stock_tracks.type == Json::ARR) {
+        for (const Json& t : s.stock_tracks.a)
+            if (std::string tid = t.str("id"); !tid.empty()) s.stock_track_ids.push_back(tid);
+    }
+    s.calendar = strings_of(res.get("calendar"));
+    s.stock_calendar = strings_of(res.get("stock_calendar"));
+    s.calendar_dates.clear();
+    if (const Json* dates = res.get("calendar_dates"); dates && dates->type == Json::ARR)
+        for (const Json& labels : dates->a) s.calendar_dates.push_back(strings_of(&labels));
     s.stray_entities = strings_of(res.get("stray_entities"));
     forms_reset();
     preview_reset();
@@ -361,6 +371,18 @@ bool save() {
         ok &= write_file(join(db, "driver_positions.json"), dump(A.season.driver_pos, 1, true));
     if (A.season.engines.type == Json::OBJ && (!A.season.engines.o.empty() || exists(join(db, "engines.json"))))
         ok &= write_file(join(db, "engines.json"), dump(A.season.engines, 1, false));
+    if (!A.season.calendar.empty() && A.season.calendar.size() <= 24 && A.season.stock_calendar.size() == 18) {
+        const std::string cal_path = join(db, "calendar.json");
+        if (A.season.calendar != A.season.stock_calendar) {
+            Json cj = Json::array();
+            for (const std::string& tid : A.season.calendar) cj.a.push_back(Json::string(tid));
+            ok &= write_file(cal_path, dump(cj, 1, false));
+        } else if (exists(cal_path)) {
+            std::error_code ec;
+            fs::remove(P(cal_path), ec);
+            if (ec) ok = false;
+        }
+    }
     if (!pts.empty()) {
         std::string line;
         for (const std::string& p : pts) line += (line.empty() ? "" : " ") + p;
@@ -441,7 +463,13 @@ void build() {
         run_task({"build", p->path});
         return;
     }
-    if (!A.season.has_template) {
+    const bool custom_cal = !A.season.calendar.empty() && A.season.calendar.size() <= 24 &&
+                            A.season.stock_calendar.size() == 18 &&
+                            A.season.calendar != A.season.stock_calendar;
+    const bool buildable = A.season.has_template || exists(join(p->path, "DATABASE/entities.json")) ||
+                           exists(join(p->path, "TRACKS/tracks.json")) ||
+                           exists(join(p->path, "DATABASE/calendar.json")) || custom_cal;
+    if (!buildable) {
         message("Build", "This pack has no template.json (not made by the Content Manager / season_pack.py): nothing to build.");
         return;
     }
@@ -474,7 +502,13 @@ void build_only() {
 void share_pack() {
     const PackRef* p = pack();
     if (!p || A.loading) return;
-    if (!p->season || !A.season.has_template) {
+    const bool custom_cal = !A.season.calendar.empty() && A.season.calendar.size() <= 24 &&
+                            A.season.stock_calendar.size() == 18 &&
+                            A.season.calendar != A.season.stock_calendar;
+    const bool shareable = A.season.has_template || exists(join(p->path, "DATABASE/entities.json")) ||
+                           exists(join(p->path, "TRACKS/tracks.json")) ||
+                           exists(join(p->path, "DATABASE/calendar.json")) || custom_cal;
+    if (!p->season || !shareable) {
         message("Export .zip", "Only season packs made by the Content Manager / season_pack.py can be exported this way.");
         return;
     }

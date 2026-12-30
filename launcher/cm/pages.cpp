@@ -51,7 +51,7 @@ const char* USED_LEGEND =
     "the car once it is edited.";
 const char* NAMES[SECTIONS] = {"TEAMS", "DRIVERS", "RIMS & TYRES", "STEERING WHEELS", "PIT CREWS & GARAGE",
                                "CLASSIC CARS", "EXTRA DRIVERS", "DRIVER PREVIEWS", "POINTS", "AUDIO", "TRACKS",
-                               "PLAYER HELMETS", "LIVERY EDITOR"};
+                               "CALENDAR", "PLAYER HELMETS", "LIVERY EDITOR"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); }
 
@@ -1826,10 +1826,15 @@ void helmets_page(float x0, float y0, float x1, float y1) {
     card_grid_end();
     detail_end();
 }
-// ---------------------------------------------------------------- tracks (Track Manager MVP)
+// ---------------------------------------------------------------- tracks (Track Manager + Dynamic Extra Slots)
+constexpr const char* kAddExtraTrackId = "__add_extra_track__";
 bool g_track_busy = false;
 
-void import_track_src(const std::string& src) {
+bool is_stock_track(const std::string& id) {
+    return A.season.stock_track_ids.empty() || contains(A.season.stock_track_ids, id);
+}
+
+void import_track_src(const std::string& src, const std::string& mode = "auto", const std::string& target_slot = "") {
     if (src.empty() || !pack() || !pack()->season || g_track_busy) return;
     if (A.dirty && !save()) return;
     if (usrdir().empty()) {
@@ -1841,6 +1846,8 @@ void import_track_src(const std::string& src) {
     req["game"] = Json::string(A.game_dir);
     req["pack"] = Json::string(pack()->path);
     req["src"] = Json::string(src);
+    req["mode"] = Json::string(mode);
+    if (!target_slot.empty()) req["target_slot"] = Json::string(target_slot);
     g_track_busy = true;
     const int index = A.cur;
     backend::request(req, [index](const Reply& r) {
@@ -1859,12 +1866,14 @@ void import_track_src(const std::string& src) {
     });
 }
 
-void ask_import_track_zip() {
-    pick_file("Import a track mod (.zip)", {{"Zip files", "zip"}}, [](const std::string& p) { import_track_src(p); });
+void ask_import_track_zip(const std::string& mode = "auto", const std::string& target_slot = "") {
+    pick_file("Import a track mod (.zip)", {{"Zip files", "zip"}},
+              [mode, target_slot](const std::string& p) { import_track_src(p, mode, target_slot); });
 }
 
-void ask_import_track_folder() {
-    pick_folder(pack() ? pack()->path : "", [](const std::string& p) { import_track_src(p); });
+void ask_import_track_folder(const std::string& mode = "auto", const std::string& target_slot = "") {
+    pick_folder(pack() ? pack()->path : "",
+                [mode, target_slot](const std::string& p) { import_track_src(p, mode, target_slot); });
 }
 
 void revert_track_slot(const std::string& slot) {
@@ -1894,14 +1903,62 @@ void revert_track_slot(const std::string& slot) {
     });
 }
 
-void track_detail(Json& t, bool editable) {
+void remove_extra_track_slot(const std::string& slot) {
+    if (slot.empty() || !pack() || !pack()->season || g_track_busy) return;
+    if (A.dirty && !save()) return;
+    if (usrdir().empty()) {
+        message("Remove extra track", "Choose the game folder first (removing a track needs the stock offline.wad).");
+        return;
+    }
+    Json req = Json::object();
+    req["cmd"] = Json::string("track_remove");
+    req["game"] = Json::string(A.game_dir);
+    req["pack"] = Json::string(pack()->path);
+    req["slot"] = Json::string(slot);
+    g_track_busy = true;
+    const int index = A.cur;
+    backend::request(req, [index, slot](const Reply& r) {
+        g_track_busy = false;
+        if (index != A.cur) return;
+        for (const std::string& l : r.log) log(l);
+        if (!r.ok) {
+            message("Remove extra track", "Extra track could not be removed:\n\n" + r.error);
+            return;
+        }
+        if (A.sel[TRACKS] == slot) A.sel[TRACKS] = kAddExtraTrackId;
+        reload_pack();
+        toast("Removed extra track " + slot);
+    });
+}
+
+void extra_slot_empty_detail(int next_slot_num) {
+    detail_header("Slot " + std::to_string(next_slot_num) + " (Empty)", "Dynamic extra circuit slot", "EMPTY");
+    {
+        Row row;
+        if (row("add_ext_zip", "Add Extra Track (.zip)", Btn::PRIMARY,
+                "Add a custom track mod (.zip) into a new dynamic slot without replacing stock tracks", !g_track_busy))
+            ask_import_track_zip("extra");
+        if (row("add_ext_dir", "Add Extra Track (Folder)", Btn::LIGHT,
+                "Add an extracted custom track folder into a new dynamic slot", !g_track_busy))
+            ask_import_track_folder("extra");
+    }
+    note("Empty extra slots automatically enable as soon as you add a track here. Both native extra-slot mods and "
+         "stock-slot replacers are supported — stock-slot replacers are auto-converted into isolated assets so none of "
+         "the 19 stock tracks are overwritten. The patched f1ce.exe handles Lua menus and records dynamically without "
+         "needing any Offline.luc override.");
+}
+
+void track_detail(Json& t, bool editable, int slot_num) {
     const std::string id = t.str("id");
     const std::string circuit = t.str("circuit_name");
     const std::string folder = t.str("folder");
     const Json* meta = A.season.tracks_meta.get(id);
     const bool custom = meta && meta->type == Json::OBJ;
-    detail_header(circuit.empty() ? id : circuit, "Slot id: " + id + (folder.empty() ? "" : "   ·   " + folder),
-                  custom ? "CUSTOM" : "STOCK");
+    const bool extra = !is_stock_track(id);
+    const std::string slot_label = slot_num > 0 ? ("Slot " + std::to_string(slot_num)) : "Slot";
+    const std::string badge = extra ? ("SLOT " + std::to_string(slot_num)) : (custom ? "CUSTOM" : "STOCK");
+    detail_header(circuit.empty() ? id : circuit,
+                  slot_label + "   ·   " + id + (folder.empty() ? "" : "   ·   " + folder), badge);
 
     if (!A.season.stray_entities.empty()) {
         std::string list;
@@ -1915,29 +1972,48 @@ void track_detail(Json& t, bool editable) {
 
     {
         Row row;
-        if (row("imp_zip", "Import Track (.zip)", Btn::PRIMARY,
-                "Import a custom track .zip (native track.json or legacy mod)", !g_track_busy))
-            ask_import_track_zip();
-        if (row("imp_dir", "Import Track (Folder)", Btn::LIGHT,
-                "Import an extracted custom track folder", !g_track_busy))
-            ask_import_track_folder();
-        if (custom && row("rev_trk", "Revert to Stock", Btn::LIGHT,
-                          "Remove custom track files for this slot and restore stock track data", !g_track_busy)) {
-            const std::string mod_name = meta->str("name");
-            confirm("Revert track to stock",
-                    "Remove custom track \"" + (mod_name.empty() ? id : mod_name) + "\" from slot " + id +
-                        " and restore the original track data?\n\nDrivers, teams, cars, and other custom tracks will stay untouched.",
-                    "Revert", [id] { revert_track_slot(id); });
+        if (extra) {
+            if (row("rep_zip", "Replace Track (.zip)", Btn::PRIMARY,
+                    "Replace this extra slot with another custom track .zip", !g_track_busy))
+                ask_import_track_zip("extra", id);
+            if (row("rep_dir", "Replace Track (Folder)", Btn::LIGHT,
+                    "Replace this extra slot with an extracted custom track folder", !g_track_busy))
+                ask_import_track_folder("extra", id);
+            if (row("rem_ext", "Remove Extra Slot", Btn::LIGHT,
+                    "Remove this extra track slot from TRACKS/, entities, and dynamics", !g_track_busy)) {
+                const std::string mod_name = custom ? meta->str("name") : circuit;
+                confirm("Remove extra track slot",
+                        "Remove extra track \"" + (mod_name.empty() ? id : mod_name) + "\" (" + slot_label +
+                            ", id " + id + ") from this pack?\n\nStock tracks, drivers, teams, cars, and other extra slots will stay untouched.",
+                        "Remove", [id] { remove_extra_track_slot(id); });
+            }
+        } else {
+            if (row("imp_zip", "Import Track (.zip)", Btn::PRIMARY,
+                    "Import a custom track .zip (native track.json or legacy mod)", !g_track_busy))
+                ask_import_track_zip();
+            if (row("imp_dir", "Import Track (Folder)", Btn::LIGHT,
+                    "Import an extracted custom track folder", !g_track_busy))
+                ask_import_track_folder();
+            if (custom && row("rev_trk", "Revert to Stock", Btn::LIGHT,
+                              "Remove custom track files for this slot and restore stock track data", !g_track_busy)) {
+                const std::string mod_name = meta->str("name");
+                confirm("Revert track to stock",
+                        "Remove custom track \"" + (mod_name.empty() ? id : mod_name) + "\" from slot " + id +
+                            " and restore the original track data?\n\nDrivers, teams, cars, and other custom tracks will stay untouched.",
+                        "Revert", [id] { revert_track_slot(id); });
+            }
         }
     }
 
     if (custom) {
-        std::string info = "Installed mod: " + meta->str("name");
+        std::string info = (extra ? "Extra track mod: " : "Installed mod: ") + meta->str("name");
         if (!meta->str("version").empty()) info += " v" + meta->str("version");
         if (!meta->str("author").empty()) info += " by " + meta->str("author");
         if (const Json* files = meta->get("files"); files && files->type == Json::ARR)
             info += "   ·   " + std::to_string(files->a.size()) + " file(s) in TRACKS/" + meta->str("slot_folder") + "/";
         note(info);
+    } else if (extra) {
+        note("Dynamic extra circuit slot loaded from DATABASE/offline.wad/entities.bin.");
     } else {
         note("Stock track slot. Use Import Track (.zip or Folder) to install a custom track into its target slot "
              "(merges only the track record into DATABASE/entities.json and DATABASE/offline.wad/entities.bin).");
@@ -1958,9 +2034,254 @@ void track_detail(Json& t, bool editable) {
         record_field(g, p, t, "first_gp_year", "First GP year");
         grid_end(g);
     } else {
-        group_title("Stock track info", "This pack has no DATABASE/entities.json yet; importing a track creates it automatically.");
+        group_title(extra ? "Track info" : "Stock track info",
+                    "This pack has no DATABASE/entities.json yet; importing a track creates it automatically.");
         note(t.str("gp_name") + "   ·   " + t.str("city") + " (" + t.str("nationality") + ")   ·   " +
              fmt(t.get("laps")) + " laps   ·   " + fmt(t.get("length_km")) + " km");
+    }
+}
+
+// ---------------------------------------------------------------- season calendar (1..24 rounds)
+constexpr int kMinCalendarRounds = 1;
+constexpr int kMaxCalendarRounds = 24;
+
+void calendar_page() {
+    auto& cal = A.season.calendar;
+    const auto& stock_cal = A.season.stock_calendar;
+    if (cal.empty()) {
+        if (stock_cal.size() == 18) cal = stock_cal;
+        else {
+            empty_page("Calendar data not available for this pack");
+            return;
+        }
+    }
+    if ((int)cal.size() > kMaxCalendarRounds) cal.resize(kMaxCalendarRounds);
+
+    int n_rounds = (int)cal.size();
+    const bool is_custom = stock_cal.size() == 18 && cal != stock_cal;
+    const std::string hdr_badge = std::to_string(n_rounds) + " / " + std::to_string(kMaxCalendarRounds) + " ROUNDS";
+    detail_header("Season calendar",
+                  n_rounds == 18
+                      ? "18-round race order for Career Mode and World Championship (add/remove up to 24 for Career Mode)."
+                      : "Custom " + std::to_string(n_rounds) + "-round calendar for Career Mode (new careers). Save and Build to apply.",
+                  is_custom ? ("CUSTOM · " + hdr_badge) : ("2006 STOCK · " + hdr_badge));
+
+    // Build selector list from all tracks in the pack (including Slot 19 and dynamic extra slots)
+    const std::vector<Json*> tracks = rows_of(TRACKS);
+    std::vector<std::string> track_ids, track_labels;
+    std::map<std::string, int> id_to_idx;
+    for (int k = 0; k < (int)tracks.size(); k++) {
+        const std::string tid = tracks[k]->str("id");
+        std::string name = tracks[k]->str("circuit_name");
+        if (name.empty()) name = tracks[k]->str("short_name");
+        if (name.empty()) name = tid;
+        std::string label = "Slot " + std::to_string(k + 1) + " · " + name + " (" + tid + ")";
+        if (!is_stock_track(tid)) label += " [Extra]";
+        else if (tid == "Jerez") label += " [Slot 19]";
+        id_to_idx[tid] = k;
+        track_ids.push_back(tid);
+        track_labels.push_back(label);
+    }
+
+    {
+        Row row;
+        if (row("add_round", "+ Add Round", Btn::PRIMARY,
+                n_rounds < kMaxCalendarRounds
+                    ? "Append a round to the Career calendar (maximum 24 races)"
+                    : "Maximum 24 rounds reached",
+                n_rounds < kMaxCalendarRounds)) {
+            std::string pick = !track_ids.empty() ? track_ids.back() : (stock_cal.empty() ? "" : stock_cal[0]);
+            for (const std::string& tid : track_ids) {
+                if (std::find(cal.begin(), cal.end(), tid) == cal.end()) {
+                    pick = tid;
+                    break;
+                }
+            }
+            if (!pick.empty()) {
+                cal.push_back(pick);
+                mark_dirty();
+                log("calendar: added round " + std::to_string(cal.size()) + " (" + pick + ")");
+            }
+        }
+        if (row("reset_cal", "Reset to 2006 Order", Btn::LIGHT,
+                "Restore all 18 rounds to the original 2006 Grand Prix order", is_custom)) {
+            cal = stock_cal;
+            mark_dirty();
+            log("calendar: reset to 2006 order (Save and Build to apply)");
+            toast("Calendar reset to 2006 order");
+        }
+    }
+    ImGui::Dummy(ImVec2(0, 6 * S));
+    note("Any track in this pack — including Slot 19 (Jerez) and dynamic extra slots (Slots 20+) — can be added, removed, "
+         "or reordered (1–24 races, Career Mode applies on New Career). 18-round calendars also update World Championship "
+         "(DATABASE/calendar.txt).");
+
+    // Check for duplicates
+    std::map<std::string, int> counts;
+    for (const std::string& tid : cal) counts[tid]++;
+    std::string dups;
+    for (const auto& [tid, cnt] : counts)
+        if (cnt > 1) dups += (dups.empty() ? "" : ", ") + tid + " (x" + std::to_string(cnt) + ")";
+    if (!dups.empty()) {
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        note("NOTE: Duplicate track(s) selected: " + dups +
+                 ". Career Mode's Track History map keeps one entry per unique circuit.",
+             RED);
+    }
+
+    // Add and Reset can resize the calendar during this frame.
+    n_rounds = (int)cal.size();
+    const auto& previews = A.season.calendar_dates;
+    static const std::vector<std::string> empty_dates;
+    const auto& round_dates = !cal.empty() && cal.size() <= previews.size()
+                                  ? previews[cal.size() - 1] : empty_dates;
+    if (round_dates.size() != cal.size())
+        note("Dates unavailable. Check that Content Manager and its tools match.", RED);
+
+    ImGui::Dummy(ImVec2(0, 8 * S));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float badge_w = 56 * S;
+    const float date_w = 62 * S;
+    const float btn_w = 56 * S;
+    const float rem_w = 34 * S;
+    const float status_w = 72 * S;
+    const float gap = 6 * S;
+    const float combo_w = std::max(200 * S, avail_w - badge_w - date_w - btn_w * 2 - rem_w - status_w - gap * 6 - 16 * S);
+    const float row_h = 40 * S;
+
+    int remove_idx = -1;
+    for (int i = 0; i < n_rounds; i++) {
+        ImGui::PushID(i);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImU32 bg = (i % 2 == 0) ? LIGHT : PANEL;
+        dl->AddRectFilled(p, ImVec2(p.x + avail_w, p.y + row_h - 3 * S), bg);
+
+        const std::string& cur_id = cal[i];
+        const bool is_dup = counts[cur_id] > 1;
+        const bool is_extra = !is_stock_track(cur_id);
+        const bool is_jerez = cur_id == "Jerez";
+        const bool is_custom_mod = A.season.tracks_meta.has(cur_id);
+        const bool changed_from_stock = i >= (int)stock_cal.size() || cur_id != stock_cal[i];
+
+        // Round badge
+        const std::string rbadge = "R" + std::to_string(i + 1);
+        const ImU32 badge_col = is_dup ? RED : changed_from_stock ? RED_DARK : G(56);
+        const ImVec2 bp0(p.x + 6 * S, p.y + 6 * S), bp1(p.x + badge_w, p.y + row_h - 9 * S);
+        const ImVec2 q[4] = {ImVec2(bp0.x + 5 * S, bp0.y), ImVec2(bp1.x, bp0.y),
+                             ImVec2(bp1.x - 5 * S, bp1.y), ImVec2(bp0.x, bp1.y)};
+        dl->AddConvexPolyFilled(q, 4, badge_col);
+        text(dl, F.black, 14,
+             ImVec2(bp0.x + (badge_w - 6 * S - text_w(F.black, 14, rbadge)) / 2, bp0.y + 4 * S),
+             WHITE, rbadge);
+
+        // Date label
+        text(dl, F.semi, 13, ImVec2(p.x + badge_w + gap, p.y + 10 * S), GREY,
+             i < (int)round_dates.size() ? round_dates[i] : "");
+
+        // Track selector combo
+        const float cx = p.x + badge_w + date_w + gap * 2;
+        const float cy = p.y + 4 * S;
+        const float ch = row_h - 11 * S;
+        ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+        int sel = id_to_idx.count(cur_id) ? id_to_idx[cur_id] : -1;
+        const std::string shown = sel >= 0 ? track_labels[sel] : (cur_id + " [Missing]");
+        if (ImGui::InvisibleButton("track_combo", ImVec2(combo_w, ch))) ImGui::OpenPopup("track_list");
+        const bool hv = ImGui::IsItemHovered(), open = ImGui::IsPopupOpen("track_list");
+        dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + combo_w, cy + ch),
+                          is_dup ? tint(232) : open ? BODY : hv ? G(232) : G(244));
+        dl->AddRectFilled(ImVec2(cx, cy + ch - 2 * S), ImVec2(cx + combo_w, cy + ch),
+                          is_dup ? RED : open ? RED : G(190));
+        dl->PushClipRect(ImVec2(cx, cy), ImVec2(cx + combo_w - 24 * S, cy + ch), true);
+        text(dl, F.medium, 14, ImVec2(cx + 8 * S, cy + (ch - 14 * S) / 2 - 1 * S), INK, shown);
+        dl->PopClipRect();
+        const float ax = cx + combo_w - 15 * S, ay = cy + ch / 2;
+        dl->AddTriangleFilled(ImVec2(ax - 4.5f * S, ay - 2.5f * S), ImVec2(ax + 4.5f * S, ay - 2.5f * S),
+                              ImVec2(ax, ay + 3.5f * S), RED);
+
+        const float pop_w = std::max(combo_w, 360 * S);
+        const float disp_h = ImGui::GetIO().DisplaySize.y;
+        const float margin = 8 * S;
+        const float below = std::max(0.0f, disp_h - (cy + ch) - margin);
+        const float above = std::max(0.0f, cy - margin);
+        const bool open_above = below < 220 * S && above > below;
+        const float max_h = std::clamp(open_above ? above : below, 120 * S, 360 * S);
+        ImGui::SetNextWindowPos(open_above ? ImVec2(cx, cy) : ImVec2(cx, cy + ch),
+                                ImGuiCond_Always, open_above ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(combo_w, 0), ImVec2(pop_w, max_h));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4 * S, 4 * S));
+        if (ImGui::BeginPopup("track_list")) {
+            static std::string filter;
+            const bool appearing = ImGui::IsWindowAppearing();
+            if (appearing) filter.clear();
+            const bool has_filter = track_labels.size() > 10;
+            if (has_filter) {
+                if (appearing) ImGui::SetKeyboardFocusHere();
+                input_text("##tfilter", filter, pop_w - 8 * S, "Type to filter");
+            }
+            const std::string fl = lower(filter);
+            int visible_cnt = 0;
+            for (const auto& lbl : track_labels)
+                if (fl.empty() || lower(lbl).find(fl) != std::string::npos) visible_cnt++;
+            const float filter_h = has_filter ? (34 * S) : 0.0f;
+            const float list_h = std::min(std::max(1, visible_cnt) * (28 * S) + 4 * S,
+                                          std::max(60 * S, max_h - filter_h - 10 * S));
+            ImGui::BeginChild("##track_scroll", ImVec2(pop_w - 8 * S, list_h), false);
+            ImGui::PushFont(F.semi, 14 * S);
+            for (int k = 0; k < (int)track_labels.size(); k++) {
+                if (!fl.empty() && lower(track_labels[k]).find(fl) == std::string::npos) continue;
+                ImGui::PushID(k);
+                if (ImGui::Selectable(track_labels[k].c_str(), k == sel, 0, ImVec2(0, 24 * S))) {
+                    if (cal[i] != track_ids[k]) {
+                        cal[i] = track_ids[k];
+                        mark_dirty();
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                if (k == sel && appearing) ImGui::SetScrollHereY(0.5f);
+                ImGui::PopID();
+            }
+            ImGui::PopFont();
+            ImGui::EndChild();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar();
+
+        // Up / Down / Remove buttons
+        const float ux = cx + combo_w + gap;
+        ImGui::SetCursorScreenPos(ImVec2(ux, p.y + 3 * S));
+        if (button("up", "Up", Btn::LIGHT, btn_w, nullptr, i > 0, "Move this round earlier")) {
+            std::swap(cal[i], cal[i - 1]);
+            mark_dirty();
+        }
+        const float dx = ux + btn_w + gap;
+        ImGui::SetCursorScreenPos(ImVec2(dx, p.y + 3 * S));
+        if (button("down", "Down", Btn::LIGHT, btn_w, nullptr, i + 1 < n_rounds, "Move this round later")) {
+            std::swap(cal[i], cal[i + 1]);
+            mark_dirty();
+        }
+        const float rx = dx + btn_w + gap;
+        ImGui::SetCursorScreenPos(ImVec2(rx, p.y + 3 * S));
+        if (button("rem", "-", Btn::LIGHT, rem_w, nullptr, n_rounds > kMinCalendarRounds,
+                   "Remove this round from the Career calendar")) {
+            remove_idx = i;
+        }
+
+        // Status tag
+        const float sx = rx + rem_w + gap + 4 * S;
+        const std::string tag = is_extra ? "EXTRA" : is_jerez ? "SLOT 19" : is_custom_mod ? "CUSTOM"
+                                : (i >= (int)stock_cal.size()) ? "ADDED" : changed_from_stock ? "MOVED" : "STOCK";
+        const ImU32 tag_col = is_extra ? RED : is_jerez ? RED_DARK : (is_custom_mod || changed_from_stock) ? INK : GREY;
+        text(dl, F.xbold, 12, ImVec2(sx, p.y + 11 * S), tag_col, tag);
+
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + row_h));
+        ImGui::Dummy(ImVec2(avail_w, 0));
+        ImGui::PopID();
+    }
+
+    if (remove_idx >= 0 && (int)cal.size() > kMinCalendarRounds) {
+        cal.erase(cal.begin() + remove_idx);
+        mark_dirty();
     }
 }
 }  // namespace
@@ -2042,7 +2363,7 @@ void page_keys(int s) {
     std::vector<std::string> ids;
     if (s == STEERING) ids = A.season.steering_teams;
     else if (s == CREW) ids = A.season.crew_teams;
-    else if (s == PREVIEW) return;   // (its own list)
+    else if (s == PREVIEW || s == CALENDAR) return;   // (its own list / controls)
     else if (s == AUDIO && g_audio_mode == 0)
         for (const Json& m : g_music.items.a) ids.push_back(m.str("file"));
     else if (s == AUDIO && g_audio_mode == 2)
@@ -2056,8 +2377,10 @@ void page_keys(int s) {
                     ids.push_back(std::string(kind[0] == 'd' ? "d:" : kind[1] == 'e' ? "t:" : "r:") + e.str("id"));
         ids.push_back("o:other");
     }
-    else
+    else {
         for (const Json* r : rows_of(s)) ids.push_back(r->str("id"));
+        if (s == TRACKS) ids.push_back(kAddExtraTrackId);
+    }
     if (ids.empty()) return;
     const int at = (int)(std::find(ids.begin(), ids.end(), A.sel[s]) - ids.begin());
     const int n = std::clamp((at >= (int)ids.size() ? 0 : at) + d + page, 0, (int)ids.size() - 1);
@@ -2077,6 +2400,10 @@ void page(int s, float x0, float y0, float x1, float y1) {
         if (detail_begin("points", x0, y0, x1, y1)) points_page();
         return detail_end();
     }
+    if (s == CALENDAR) {
+        if (detail_begin("calendar", x0, y0, x1, y1)) calendar_page();
+        return detail_end();
+    }
     const float lw = std::clamp((x1 - x0) * 0.22f, 230 * S, 320 * S), gap = 22 * S;
     std::vector<ListRow> rows;
     std::vector<std::string> ids;
@@ -2094,6 +2421,7 @@ void page(int s, float x0, float y0, float x1, float y1) {
         std::map<std::string, std::string> classic_cars;
         if (s == EXTRA)
             for (const Json* t : rows_of(CLASSIC)) classic_cars[t->str("driver1")] = team_name(*t);
+        int track_idx = 0;
         for (const Json* r : rows_of(s)) {
             const std::string id = r->str("id");
             ids.push_back(id);
@@ -2105,13 +2433,23 @@ void page(int s, float x0, float y0, float x1, float y1) {
                 const std::string who = e != EXTRA_DRIVERS.end() ? e->second : classic_cars.count(id) ? classic_cars[id] : id;
                 rows.push_back({who, r->str("display_name") + "   (" + id + ")"});
             } else if (s == TRACKS) {
+                track_idx++;
                 std::string n = r->str("circuit_name");
                 if (n.empty()) n = r->str("short_name");
                 const bool custom = A.season.tracks_meta.has(id);
-                rows.push_back({n.empty() ? id : n, id, custom ? "Custom" : "Stock"});
+                const bool extra = !is_stock_track(id);
+                if (extra)
+                    rows.push_back({n.empty() ? id : n, "Extra · " + id, "Slot " + std::to_string(track_idx)});
+                else
+                    rows.push_back({n.empty() ? id : n, "Slot " + std::to_string(track_idx) + " · " + id,
+                                    custom ? "Custom" : "Stock"});
             } else {
                 rows.push_back({team_name(*r), id});
             }
+        }
+        if (s == TRACKS) {
+            ids.push_back(kAddExtraTrackId);
+            rows.push_back({"+ Slot " + std::to_string(track_idx + 1) + " (Empty)", "Add an extra track", "Empty"});
         }
     }
     if (s == TEAMS) {
@@ -2142,8 +2480,11 @@ void page(int s, float x0, float y0, float x1, float y1) {
                 ask_import_track_zip();
             if (row("imp_dir_l", "Folder", Btn::LIGHT, "Import an extracted custom track folder", !g_track_busy))
                 ask_import_track_folder();
+            if (row("ext_zip_l", "+ Extra ZIP", Btn::LIGHT,
+                    "Add a custom track .zip as a new extra slot (without replacing stock tracks)", !g_track_busy))
+                ask_import_track_zip("extra");
         };
-        help = "Import custom tracks without touching drivers or teams.";
+        help = "Import custom tracks or add dynamic extra slots without touching drivers or teams.";
     }
     const int sel = left_list(s, rows, ids, x0, y0, x0 + lw, y1, buttons, help);
     if (!detail_begin("detail", x0 + lw + gap, y0, x1, y1)) return detail_end();
@@ -2172,6 +2513,10 @@ void page(int s, float x0, float y0, float x1, float y1) {
         }
         return detail_end();
     }
+    if (s == TRACKS && sel >= 0 && ids[sel] == kAddExtraTrackId) {
+        extra_slot_empty_detail(sel + 1);
+        return detail_end();
+    }
     const char* sec_key = s == DRIVERS || s == EXTRA ? "drivers" : s == TRACKS ? "tracks" : "teams";
     Json* r = sel >= 0 ? find_row(sec_key, ids[sel]) : nullptr;
     bool track_editable = (r != nullptr);
@@ -2186,7 +2531,7 @@ void page(int s, float x0, float y0, float x1, float y1) {
         if (s == TEAMS || s == CLASSIC) team_detail(s, *r);
         else if (s == DRIVERS || s == EXTRA) driver_detail(s, *r);
         else if (s == RIMS) rims_detail(*r);
-        else if (s == TRACKS) track_detail(*r, track_editable);
+        else if (s == TRACKS) track_detail(*r, track_editable, sel + 1);
         ImGui::PopID();
     }
     detail_end();
