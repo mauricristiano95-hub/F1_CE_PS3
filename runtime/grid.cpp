@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "extra_cars.h"
 #include "kernel.h"
 #include "mods.h"
 
@@ -25,7 +26,7 @@ bool set_settings_string(u32 obj, const char* s);   // hle_quickrace.cpp
 
 namespace {
 constexpr u32 TEAMS = 0x1011087C;   // vector of team record pointers: +4 begin, +8 end
-constexpr u32 PARTS = 0x6AE0, PART = 48, PLAYERS = 0x6A80, MAX_PARTS = 22;
+constexpr u32 PART = 48, PLAYERS = 0x6A80, MAX_PARTS = 26;
 
 // the game's string object: +0 length, +12 begin
 std::string get_string(u32 obj) {
@@ -42,8 +43,9 @@ double game_group(const std::string& team) {
         if (team == ids[n]) return by_position[n];
     // a team the game does not know: the group of its record position (+0xC = the string pool, the id first)
     const u32 begin = ld32(TEAMS + 4), end = ld32(TEAMS + 8);
-    for (u32 p = begin, n = 0; begin && p < end && n < 11; p += 4, n++)
-        if (team == (const char*)gmem(ld32(ld32(p) + 0xC))) return by_position[n];
+    const u32 max_t = extra_cars_teams();
+    for (u32 p = begin, n = 0; begin && p < end && n < max_t; p += 4, n++)
+        if (team == (const char*)gmem(ld32(ld32(p) + 0xC))) return n < 11 ? by_position[n] : 4;
     return 4;
 }
 
@@ -56,8 +58,10 @@ void fix_player_teams(u32 settings, u32 n) {
         const std::string driver = get_string(settings + PLAYERS + pl * PART);
         const std::string team = get_string(settings + PLAYERS + pl * PART + 24);
         std::string grid_team;
-        for (u32 i = 0; i < n && grid_team != team; i++)
-            if (get_string(settings + PARTS + i * PART) == driver) grid_team = get_string(settings + PARTS + i * PART + 24);
+        for (u32 i = 0; i < n && grid_team != team; i++) {
+            const u32 p = extra_cars_participant_addr(settings, i);
+            if (get_string(p) == driver) grid_team = get_string(p + 24);
+        }
         if (driver.empty() || grid_team.empty() || grid_team == team) continue;
         const bool ok = set_settings_string(settings + PLAYERS + pl * PART + 24, grid_team.c_str());
         LOG_I("grid: player %u, %s: team %s -> %s%s", pl + 1, driver.c_str(), team.c_str(), grid_team.c_str(),
@@ -66,11 +70,12 @@ void fix_player_teams(u32 settings, u32 n) {
 }
 }  // namespace
 
-// the id of the team a driver races for this season (the first 11 records; classic and online teams follow), empty
+// the id of the team a driver races for this season (the modern season records; classic and online teams follow), empty
 // when the database is not loaded or has him in no team
 std::string season_team_of(const std::string& driver) {
     const u32 begin = ld32(TEAMS + 4), end = ld32(TEAMS + 8);
-    for (u32 p = begin, n = 0; begin && p < end && n < 11; p += 4, n++) {
+    const u32 max_t = extra_cars_teams();
+    for (u32 p = begin, n = 0; begin && p < end && n < max_t; p += 4, n++) {
         const u32 team = ld32(p), pool = ld32(team + 0xC);
         for (u32 field : {0x40u, 0x44u}) {   // driver1, driver2: offsets into the string pool
             const u32 off = ld32(team + field);
@@ -82,7 +87,12 @@ std::string season_team_of(const std::string& driver) {
 
 // probe at 0x1F8220 in 0x1F8170 (game.entrantcount(n)): r30 = the race settings, r0 = n, about to be stored
 void grid_entrants_probe(PPUContext& c) {
+    // Grid setup: the left-column action follows the last pair of cars.
     const u32 settings = (u32)c.r[30], n = (u32)c.r[0];
+    if (n <= MAX_PARTS) {
+        const float y = 618.f + (n > 22 ? 40.f * ((n - 21) / 2) : 0.f);
+        stf32(0x10048FA0, y);
+    }
     if (n < 2 || n > MAX_PARTS) return;
     fix_player_teams(settings, n);
     const mods::GridValues& v = mods::grid_values();
@@ -95,7 +105,7 @@ void grid_entrants_probe(PPUContext& c) {
     };
     std::vector<Part> parts(n);
     for (u32 i = 0; i < n; i++) {
-        const u32 p = settings + PARTS + i * PART;
+        const u32 p = extra_cars_participant_addr(settings, i);
         for (u32 w = 0; w < PART; w += 4)   // records that point into themselves cannot be moved
             if (ld32(p + w) >= p && ld32(p + w) < p + PART) {
                 LOG_W("grid: participant %u points into itself, the game's order stays", i);
@@ -122,7 +132,7 @@ void grid_entrants_probe(PPUContext& c) {
     std::stable_sort(parts.begin(), parts.begin() + k, [](const Part& a, const Part& b) { return a.score < b.score; });
     std::string line;
     for (u32 i = 0; i < n; i++) {
-        memcpy(gmem(settings + PARTS + i * PART), parts[i].bytes, PART);
+        memcpy(gmem(extra_cars_participant_addr(settings, i)), parts[i].bytes, PART);
         line += " " + parts[i].driver;
     }
     LOG_I("grid: from the season pack (%u AI, %u players last):%s", k, n - k, line.c_str());

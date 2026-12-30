@@ -18,6 +18,7 @@
 #include <string>
 
 #include "host.h"
+#include "extra_cars.h"
 #include "kernel.h"
 
 namespace {
@@ -38,7 +39,7 @@ bool human(u32 car) {
     const u32 entity = ld32(car + 0x115c);
     if (!entity) return false;
     const u32 race = ld32(ld32(0x7092c8));
-    return race && ld32(race + 0x1a5c + 4 * ld32(entity + 0x6c)) == 0;
+    return race && ld32(race + kTrackLogicCtrlOff + 4 * ld32(entity + 0x6c)) == 0;
 }
 
 void log_car(u32 car, u32 sample) {

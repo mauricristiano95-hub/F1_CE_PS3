@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "host.h"
+#include "extra_cars.h"
 #include "kernel.h"
 #include "overlay.h"
 #include "hle_career_suspend.h"
@@ -146,9 +147,9 @@ bool is_human_car(u32 car) {
     if (ld32(car + 0x64) & 2u) return true;
     if (!mem::readable(kTrackLogicPtr, 4)) return false;
     const u32 tl = ld32(kTrackLogicPtr);
-    if (!tl || !mem::readable(tl + 0x1A5C, 88)) return false;
+    if (!tl || !mem::readable(tl + kTrackLogicCtrlOff, kMaxGridCars * 4)) return false;
     const u32 slot = ld32(car + 0x6C);
-    return slot < 22 && ld32(tl + 0x1A5C + 4 * slot) == 0;
+    return slot < kMaxGridCars && ld32(tl + kTrackLogicCtrlOff + 4 * slot) == 0;
 }
 
 struct TcStep {
@@ -361,10 +362,10 @@ struct TyreRuleState {
     bool satisfied_toast = false;
     bool late_warn_shown = false;
     bool finish_checked = false;
-    bool ai_used_hard[22] = {};
-    bool ai_used_soft[22] = {};
-    u8 ai_cur_comp[22] = {};   // 0=Hard, 1=Soft
-    u8 ai_pit_choice[22][kMaxCachedAiStops] = {};  // kPitChoice* (keeps replay pit stops deterministic)
+    bool ai_used_hard[kMaxGridCars] = {};
+    bool ai_used_soft[kMaxGridCars] = {};
+    u8 ai_cur_comp[kMaxGridCars] = {};   // 0=Hard, 1=Soft
+    u8 ai_pit_choice[kMaxGridCars][kMaxCachedAiStops] = {};  // kPitChoice* (keeps replay pit stops deterministic)
     int ai_start_soft_cnt = 0;
     int ai_start_hard_cnt = 0;
 };
@@ -1458,7 +1459,7 @@ void hle_tyre_rule_observe_human(u32 phys, float orig_hi) {
 // Assign/query the 2007+ dry starting compound for AI car `slot` after AssignAIPitStrategies
 // (65% Soft / 35% Hard for 2/3-stoppers; 35% Soft / 65% Hard for 1-stoppers) and sync g_rule.
 u32 hle_tyre_rule_grid_compound(u32 tl, u32 slot, u8 total_stops) {
-    if (slot >= 22) return 0u;
+    if (slot >= kMaxGridCars) return 0u;
     if (tl && tl != g_rule.track_logic) reset_tyre_rule(tl);
     if (total_stops > 0) g_rule.pit_stops_active = true;
     const u32 h = (slot * 2654435761u) ^ g_rule.race_seed;
@@ -1524,7 +1525,7 @@ u32 hle_next_pit_compound(u32 phys) {
     if (hle_2006_tyres_enabled()) return practice || stops >= 2;
     if (!hle_tyre_rule_enabled()) return 0;
     if (practice) return 1;
-    return is_race_session_mfd(car) && stops > 0 && slot < 22 ? ai_pit_compound(slot, ld8(car + 0x8D), stops) : 0;
+    return is_race_session_mfd(car) && stops > 0 && slot < kMaxGridCars ? ai_pit_compound(slot, ld8(car + 0x8D), stops) : 0;
 }
 
 // 0x10D3E8(carPhys, tyre_type, dry_compound, skip_if_unchanged):
@@ -1602,7 +1603,7 @@ bool tyre_mount_hook(PPUContext& c) {
 
         if (!human && tyre_type == 0 && total_stops > 0 && mem::readable(car + 0x6C, 4)) {
             const u32 slot = ld32(car + 0x6C);
-            if (slot < 22) {
+            if (slot < kMaxGridCars) {
                 if (!is_pit) {
                     // Race grid start: 2/3-stoppers favour Soft (~65%), 1-stoppers favour Hard (~65%)
                     const u32 h = (slot * 2654435761u) ^ g_rule.race_seed;
@@ -1615,7 +1616,7 @@ bool tyre_mount_hook(PPUContext& c) {
                     g_rule.ai_cur_comp[slot] = (u8)dry_comp;
                     if (dry_comp == 1) { g_rule.ai_used_soft[slot] = true; g_rule.ai_start_soft_cnt++; }
                     else { g_rule.ai_used_hard[slot] = true; g_rule.ai_start_hard_cnt++; }
-                    if (g_rule.ai_start_soft_cnt + g_rule.ai_start_hard_cnt == 21) {
+                    if (g_rule.ai_start_soft_cnt + g_rule.ai_start_hard_cnt == (int)extra_cars_count() - 1) {
                         LOG_I("tyre_rule: AI grid split -> %d Soft, %d Hard",
                               g_rule.ai_start_soft_cnt, g_rule.ai_start_hard_cnt);
                     }

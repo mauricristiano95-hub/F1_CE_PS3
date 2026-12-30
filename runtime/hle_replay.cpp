@@ -322,16 +322,16 @@ int replay_watched_slot() {
         const u32 w = ld32(world + 0x21C);
         if (w >= 0x10000 && mem::readable(w + 0x6C, 4)) {
             const s32 slot = (s32)ld32(w + 0x6C);
-            if (slot >= 0 && slot < 22) return (int)slot;
+            if (slot >= 0 && slot < 26) return (int)slot;
         }
     }
     if (!mem::readable(world + 0x208, 4)) return -1;
     const s32 slot = (s32)ld32(world + 0x208);
-    return (slot >= 0 && slot < 22) ? (int)slot : -1;
+    return (slot >= 0 && slot < 26) ? (int)slot : -1;
 }
 
 bool replay_watch_slot(int slot) {
-    if (slot < 0 || slot >= 22) return false;
+    if (slot < 0 || slot >= 26) return false;
     u32 world = 0;
     if (alive()) {
         world = find_replay().world;
