@@ -15,6 +15,7 @@
 // F1CE_LUA_PATCH=<file> replaces kPatch, F1CE_LUA_SETTINGS_PATCH=<file> kSettingsPatch (development); F1CE_LUA_LOG=1
 // logs every script load.
 // Hooks and probes in tools/recomp.py.
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -589,6 +590,63 @@ do
     end
     rawset(fns, "IsPS3", T.isPS3)
     print("F1CE: team logo names from the database")
+  end
+end
+
+-- Dynamic extra tracks (slots 20..N when entities.bin has > 19 tracks): populate CircuitSelect's mTrackNames[20..N]
+-- and fallback mTrackMovieNames[20..N] from game.trackinfo(i).name, and deduplicate mTrackSelect.mValueMappings.
+-- Numeric 18.0 -> N guards across Offline.luc and PauseMenu/CustomRace1P.luc are patched in lua_script_pre_load.
+if os.getenv("F1CE_EXTRA_TRACKS") and ClassConfigMenu ~= nil then
+  if F1CEExtraTracks == nil then
+    xmove("F1CEExtraTracks", {wrappedInit = false, wrappedAct = false})
+  end
+  local X = F1CEExtraTracks
+  if not X.wrappedInit and type(ClassConfigMenu.onInit) == "function" then
+    local origInit = ClassConfigMenu.onInit
+    ClassConfigMenu.onInit = function(self)
+      local r = origInit(self)
+      if type(self.mTrackNames) == "table" and game ~= nil and game.trackinfo ~= nil then
+        local n = game.trackinfo()
+        if type(n) == "number" and n > 19 then
+          for i = 20, n do
+            if self.mTrackNames[i] == nil then
+              local info = game.trackinfo(i)
+              if info ~= nil and info.name ~= nil then
+                self.mTrackNames[i] = info.name
+              end
+            end
+            if type(self.mTrackMovieNames) == "table" and self.mTrackMovieNames[i] == nil then
+              self.mTrackMovieNames[i] = self.mTrackMovieNames[19]
+            end
+          end
+        end
+      end
+      return r
+    end
+    X.wrappedInit = true
+  end
+  if not X.wrappedAct and type(ClassConfigMenu.onActivate) == "function" then
+    local origAct = ClassConfigMenu.onActivate
+    ClassConfigMenu.onActivate = function(self)
+      local r = origAct(self)
+      local ts = self.mTrackSelect
+      if type(ts) == "table" and type(ts.mValueMappings) == "table" then
+        local seen = {}
+        local out = {}
+        for _, e in ipairs(ts.mValueMappings) do
+          local id = type(e) == "table" and e[2] or nil
+          if id == nil or not seen[id] then
+            if id ~= nil then
+              seen[id] = true
+            end
+            table.insert(out, e)
+          end
+        end
+        ts.mValueMappings = out
+      end
+      return r
+    end
+    X.wrappedAct = true
   end
 end
 
@@ -2157,6 +2215,145 @@ void run_lua(PPUContext& c, u32 L, const std::string& src, const char* what) {
 }
 }  // namespace
 
+u32 extra_tracks_count();   // extra_tracks.cpp
+
+namespace {
+struct LuaConstPatch {
+    const char* suffix;
+    int func_idx;
+    int const_idx;
+    float expect;
+    bool zero_target;   // true -> 0.0f, false -> (float)n_tracks
+};
+
+// Verified pre-order 0-based (func_idx, const_idx) across Offline.luc and PauseMenu/CustomRace1P.luc.
+constexpr LuaConstPatch kExtraTrackLuaPatches[] = {
+    {"offline/prerace.lua", 15, 0, 18.0f, false},
+    {"offline/prerace.lua", 15, 14, 2.0f, true},
+    {"offline/prerace.lua", 17, 43, 18.0f, false},
+    {"offline/prerace.lua", 21, 4, 18.0f, false},
+    {"offline/prerace2p.lua", 20, 0, 18.0f, false},
+    {"offline/tvmodeprerace.lua", 9, 0, 18.0f, false},
+    {"offline/preracebackground.lua", 2, 4, 18.0f, false},
+    {"offline/circuitselect.lua", 5, 43, 18.0f, false},
+    {"options/difficultymenu.lua", 9, 4, 18.0f, false},
+    {"options/drivingaids.lua", 14, 9, 18.0f, false},
+    {"options/raceoptions.lua", 16, 4, 18.0f, false},
+    {"options/screenlayout.lua", 4, 6, 18.0f, false},
+};
+
+struct LuaScan {
+    u8* data;
+    u32 size;
+    u32 pos;
+    int func_idx;
+    int patched;
+    const char* suffix;
+    float n_tracks_f;
+    bool bad;
+    u32 u32_le() {
+        if (pos + 4 > size) { bad = true; return 0; }
+        const u32 v = (u32)data[pos] | ((u32)data[pos + 1] << 8) | ((u32)data[pos + 2] << 16) | ((u32)data[pos + 3] << 24);
+        pos += 4;
+        return v;
+    }
+    void skip_str() {
+        const u32 n = u32_le();
+        if (bad || pos + n > size) { bad = true; return; }
+        pos += n;
+    }
+    void scan_func() {
+        if (bad) return;
+        const int fi = func_idx++;
+        skip_str();            // source
+        (void)u32_le();        // linedefined
+        if (pos + 4 > size) { bad = true; return; }
+        pos += 4;              // nups, npar, vararg, maxstack
+        const u32 nlines = u32_le();
+        if (bad || pos + nlines * 4u > size) { bad = true; return; }
+        pos += nlines * 4u;
+        const u32 nloc = u32_le();
+        for (u32 i = 0; i < nloc && !bad; i++) {
+            skip_str();
+            if (pos + 8 > size) { bad = true; return; }
+            pos += 8;
+        }
+        const u32 nups = u32_le();
+        for (u32 i = 0; i < nups && !bad; i++) skip_str();
+        const u32 nconsts = u32_le();
+        for (u32 ci = 0; ci < nconsts && !bad; ci++) {
+            if (pos >= size) { bad = true; return; }
+            const u8 t = data[pos++];
+            if (t == 0) continue;
+            if (t == 1) { if (pos >= size) { bad = true; return; } pos++; continue; }
+            if (t == 3) {
+                if (pos + 4 > size) { bad = true; return; }
+                float cur;
+                memcpy(&cur, data + pos, 4);
+                for (const auto& rule : kExtraTrackLuaPatches) {
+                    if (strcmp(rule.suffix, suffix) == 0 && rule.func_idx == fi && rule.const_idx == (int)ci) {
+                        if (cur == rule.expect) {
+                            const float rep = rule.zero_target ? 0.0f : n_tracks_f;
+                            memcpy(data + pos, &rep, 4);
+                            patched++;
+                        } else {
+                            LOG_W("extra tracks: %s func %d k[%d] expected %.1f got %.1f", suffix, fi, (int)ci,
+                                  rule.expect, cur);
+                        }
+                    }
+                }
+                pos += 4;
+                continue;
+            }
+            if (t == 4) { skip_str(); continue; }
+            bad = true;
+            return;
+        }
+        const u32 nprotos = u32_le();
+        for (u32 i = 0; i < nprotos && !bad; i++) scan_func();
+        const u32 ncode = u32_le();
+        if (bad || pos + ncode * 4u > size) { bad = true; return; }
+        pos += ncode * 4u;
+    }
+};
+}  // namespace
+
+// probe at 0x75348: right before bl lua_load(r3=L, r4=reader, r5=r28={u32 size, u32 ptr}, r6=name)
+void lua_script_pre_load(PPUContext& c) {
+    const u32 n_tracks = extra_tracks_count();
+    if (n_tracks <= 19u) return;
+    std::string norm = chunk_name(c);
+    for (char& ch : norm) ch = (ch == '\\') ? '/' : (char)tolower((unsigned char)ch);
+    const char* matched = nullptr;
+    for (const auto& rule : kExtraTrackLuaPatches) {
+        const size_t slen = strlen(rule.suffix);
+        if (norm.size() >= slen && norm.compare(norm.size() - slen, slen, rule.suffix) == 0) {
+            matched = rule.suffix;
+            break;
+        }
+    }
+    if (!matched) return;
+    const u32 ud = (u32)c.r[28];
+    const u32 sz = ld32(ud);
+    const u32 ptr = ld32(ud + 4);
+    if (sz < 14 || !mem::readable(ptr, sz)) return;
+    if (memcmp(gmem(ptr), "\x1bLua\x51\x01", 6) != 0) return;
+    static u32 patch_buf = 0, patch_cap = 0;
+    if (sz > patch_cap) {
+        patch_cap = sz + 4096u;
+        patch_buf = mem::alloc(patch_cap);
+    }
+    memcpy(gmem(patch_buf), gmem(ptr), sz);
+    LuaScan scan{gmem(patch_buf), sz, 14u, 0, 0, matched, (float)n_tracks, false};
+    scan.scan_func();
+    if (!scan.bad && scan.patched > 0) {
+        st32(ud + 4, patch_buf);
+        LOG_I("extra tracks: patched %d constant(s) in %s for %u tracks", scan.patched, matched, n_tracks);
+    } else if (scan.bad) {
+        LOG_W("extra tracks: failed to scan Lua chunk %s (pos %u/%u)", matched, scan.pos, sz);
+    }
+}
+
 // probe at 0x7534C: lua_load of a script returned (r3 status, r26 run it)
 void lua_script_loaded(PPUContext& c) {
     if (g_log) LOG_I("frontend: script %s loaded (status %d, run %d)", chunk_name(c).c_str(), (int)c.r[3], (int)c.r[26]);
@@ -2270,12 +2467,9 @@ bool lua_os_getenv_hook(PPUContext& c) {
     } else if (name == "F1CE_SCENE3D") value = rsx::g_last_frame_draws >= 800;
     else if (name == "F1CE_UNLOCK_ALL") value = unlock_all;
     else if (name == "F1CE_EXTRA_CIRCUIT") {
-        // 0x1011085C (TOC - 19068, GetTrackInfo 0x1E1BD4): std::vector<TrackInfo*> {_, begin, end} loaded from entities.bin
-        if (!g_online_image && mem::readable(0x1011085Cu, 12)) {
-            const u32 begin = ld32(0x1011085Cu + 4);
-            const u32 end = ld32(0x1011085Cu + 8);
-            value = begin && end >= begin && ((end - begin) >> 2) >= 20u;
-        }
+        value = extra_tracks_count() >= 20u;
+    } else if (name == "F1CE_EXTRA_TRACKS") {
+        value = extra_tracks_count() >= 20u;
     }
     else if (name == "F1CE_CLASSIC_RACES") value = classic_races;
     else if (photo::lua(name, value)) {}

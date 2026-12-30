@@ -22,6 +22,7 @@
 
 namespace stdfs = std::filesystem;
 extern std::string g_title_id;   // loader.cpp
+void extra_tracks_profile_transfer(const std::string& dir, bool fresh);
 const char* quick_start_profile();   // hle_quickrace.cpp
 
 namespace {
@@ -212,12 +213,17 @@ s32 run_dir(PPUContext& c, const SaveOp& op, const std::string& dir, bool is_new
     if (r == CBRESULT_OK_LAST || r == CBRESULT_OK_LAST_NOCONFIRM) return CELL_OK;
 
     // ---- files
+    bool profile_transfer = false;
     for (int guard = 0; guard < 1024; guard++) {
         memset(gmem(file_set), 0, 0x40);
         guest_call(c, op.func_file, {res, file_get, file_set});
         r = cb_result(res);
         if (r < 0) return ERROR_CBRESULT;
-        if (r == CBRESULT_OK_LAST || r == CBRESULT_OK_LAST_NOCONFIRM) break;
+        if (r == CBRESULT_OK_LAST || r == CBRESULT_OK_LAST_NOCONFIRM) {
+            if (profile_transfer && dir.rfind(g_title_id, 0) == 0)
+                extra_tracks_profile_transfer(dir, is_new);
+            break;
+        }
         u32 fop = ld32(file_set), ftype = ld32(file_set + 8);
         std::string name = gstr(ld32(file_set + 0x1C), 64);
         u32 foff = ld32(file_set + 0x20), fsize = ld32(file_set + 0x24), fbuf_size = ld32(file_set + 0x28);
@@ -259,6 +265,7 @@ s32 run_dir(PPUContext& c, const SaveOp& op, const std::string& dir, bool is_new
             }
             case OP_DELETE: stdfs::remove(fp, ec); break;
         }
+        if (name == "USR-DATA" && done && done == fsize) profile_transfer = true;
         st32(file_get, done);   // excSize
         LOG_I("savedata: file op %u '%s' offset %u size %u -> %u bytes", fop, name.c_str(), foff, fsize, done);
     }

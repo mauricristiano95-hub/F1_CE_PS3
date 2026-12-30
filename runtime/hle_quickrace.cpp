@@ -26,6 +26,7 @@
 #include "rsx.h"
 
 bool quick_start_on();
+u32 extra_tracks_count();   // extra_tracks.cpp
 std::string season_team_of(const std::string& driver);   // grid.cpp
 
 namespace {
@@ -162,7 +163,8 @@ void quick_race_overrides(u32 digital1, u32 lx, u32 ly) {
         return;
     }
     u32 s = ld32(kSettingsPtr);
-    if (s < 0x30000000 || s >= 0x40000000 || ld32(s + 0x14) >= 18) return;   // not created yet
+    const u32 max_tracks = extra_tracks_count() > 18u ? extra_tracks_count() : 18u;
+    if (s < 0x30000000 || s >= 0x40000000 || ld32(s + 0x14) >= max_tracks) return;   // not created yet
     static Kept<u32> track, distance, fields[std::size(kFields)];
     static Kept<std::string> driver;
     if (c.track >= 0 && track.keep(ld32(s + 0x14), (u32)c.track, "circuit")) st32(s + 0x14, (u32)c.track);

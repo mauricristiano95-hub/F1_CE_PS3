@@ -63,6 +63,7 @@ set(RUNTIME_SOURCES
   runtime/fs.cpp
   runtime/mods.cpp
   runtime/lineup.cpp
+  runtime/extra_tracks.cpp
   runtime/grid.cpp
   runtime/classic_race.cpp
   runtime/career_start.cpp

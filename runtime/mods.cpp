@@ -1212,6 +1212,31 @@ const std::map<std::string, mods::EngineSound>& mods::engine_values() {
     return v;
 }
 
+// DATABASE/calendar.txt (season_pack.py build, from calendar.json): 18 lines, one track slot ID per round.
+const std::vector<std::string>& mods::calendar_tracks() {
+    static const std::vector<std::string> v = [] {
+        std::vector<std::string> out;
+        stdfs::path root = season_pack_root();
+        FILE* f = root.empty() ? nullptr : open_read(root / "DATABASE" / "calendar.txt");
+        if (!f) return out;
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            if (char* h = strchr(line, '#')) *h = 0;
+            char id[128];
+            if (sscanf(line, "%127s", id) == 1 && out.size() < 18) out.emplace_back(id);
+        }
+        fclose(f);
+        if (out.size() == 18) {
+            LOG_I("mods: custom calendar from the season pack: %zu rounds", out.size());
+        } else {
+            LOG_W("mods: DATABASE/calendar.txt ignored (expected 18 rounds, got %zu)", out.size());
+            out.clear();
+        }
+        return out;
+    }();
+    return v;
+}
+
 // Driver 3-letter abbreviations from the active season pack's entities.bin.
 // Prefer DATABASE/ (Content Manager / season_pack.py output) over MAPS/ (track mods often ship a stock-2006
 // MAPS/update.wad/entities.bin alongside DATABASE/offline.wad/entities.bin), and offline.wad over update.wad
