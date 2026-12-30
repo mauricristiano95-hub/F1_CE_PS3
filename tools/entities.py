@@ -353,9 +353,113 @@ def migrate(edits) -> int:
     return n
 
 
+def clone_record(rec: Record, new_id: str, string_fields: list[int]) -> Record:
+    """Clone a Record under a new id, updating word[0] hash and rebuilding the string pool."""
+    new_words = list(rec.words)
+    new_words[0] = name_hash(new_id)
+    new_id_bytes = encode_text(new_id)
+    pool = bytearray(new_id_bytes + b'\0')
+    starts = {0: new_id_bytes}
+    nstr = 1
+    for i in string_fields:
+        w = rec.words[i]
+        if w == 0xFFFFFFFF:
+            new_words[i] = 0xFFFFFFFF
+        else:
+            sbytes = rec.starts[w]
+            new_words[i] = len(pool)
+            starts[len(pool)] = sbytes
+            pool += sbytes + b'\0'
+            nstr += 1
+    new_rec = Record(struct.pack(f'>{len(new_words)}I', *new_words), bytes(pool), nstr)
+    return new_rec
+
+
+def _apply_record(s, r, row, name, known, hash_maps):
+    changed = 0
+    strings = {}            # field index -> bytes or None
+    for i in s.string_fields:
+        w = r.words[i]
+        strings[i] = None if w == 0xFFFFFFFF else r.starts[w]
+    new_strings = dict(strings)
+    for i in s.string_fields:
+        fname = field_name(name, i)
+        if fname in row and fname not in ('id', 'key'):
+            v = row[fname]
+            new_strings[i] = None if v is None else encode_text(v)
+    if new_strings != strings:
+        # rebuild the pool: the id first, then each string field in order (each field has its own string)
+        pool = bytearray(r.starts[0] + b'\0')
+        starts = {0: r.starts[0]}
+        n = 1
+        for i in s.string_fields:
+            v = new_strings[i]
+            if v is None:
+                r.words[i] = 0xFFFFFFFF
+            else:
+                r.words[i] = len(pool)
+                starts[len(pool)] = v
+                pool += v + b'\0'
+                n += 1
+        r.pool, r.nstrings, r.starts = bytes(pool), n, starts
+        changed += 1
+    for i, k in known.items():
+        if not isinstance(k, tuple):
+            continue
+        kind, fname = k[0], k[1]
+        cnt = k[2] if len(k) > 2 else 1
+        if fname not in row or row[fname] is None:
+            continue
+        v = row[fname]
+        if kind in hash_maps:
+            label, hmap = hash_maps[kind]
+            nw = name_hash(v)
+            if nw not in hmap and not v.startswith('#'):
+                raise ValueError(f'{r.id}: {fname} "{v}" is not a {label} ({", ".join(hmap.values())})')
+            if nw != r.words[i]:
+                r.words[i] = nw
+                changed += 1
+        elif kind == 'tyre':
+            if isinstance(v, str):
+                lv = v.lower()
+                if lv not in TYRE_SUPPLIER_CODES:
+                    raise ValueError(f'{r.id}: {fname} "{v}" is not a tyre supplier '
+                                     f'({", ".join(TYRE_SUPPLIERS.values())})')
+                nw = TYRE_SUPPLIER_CODES[lv]
+            else:
+                nw = int(v) & 0xFFFFFFFF
+            if nw != r.words[i]:
+                r.words[i] = nw
+                changed += 1
+        elif kind == 'rgba':
+            vals = [v] if cnt == 1 else list(v)[:cnt]
+            for j, rv in enumerate(vals):
+                nw = _rgba_to_u32(rv)
+                if nw != r.words[i + j]:
+                    r.words[i + j] = nw
+                    changed += 1
+        elif kind == 'f':
+            vals = [v] if cnt == 1 else list(v)[:cnt]
+            for j, fv in enumerate(vals):
+                fv = float(fv)
+                old_f = _u32_to_f32(r.words[i + j])
+                # unchanged values keep their exact bytes (JSON rounding)
+                if round(old_f, 6) != round(fv, 6):
+                    r.words[i + j] = _f32_to_u32(fv)
+                    changed += 1
+        else:
+            vals = [v] if cnt == 1 else list(v)[:cnt]
+            for j, iv in enumerate(vals):
+                nw = int(iv) & 0xFFFFFFFF
+                if nw != r.words[i + j]:
+                    r.words[i + j] = nw
+                    changed += 1
+    return changed
+
+
 def apply(sections, edits):
     """Set the string and number fields named in edits (export's layout; rows matched by id; older field names are
-    read too, see migrate)."""
+    read too, see migrate). For tracks, unknown row ids are cloned and appended dynamically."""
     edits = {sec: [dict(row) for row in rows] if isinstance(rows, list) else rows for sec, rows in edits.items()}
     migrate(edits)
     changed = 0
@@ -366,89 +470,29 @@ def apply(sections, edits):
     }
     for si, s in enumerate(sections):
         name = section_name(si)
-        rows = {row['id']: row for row in edits.get(name, [])}
+        edit_list = edits.get(name, [])
+        rows = {row['id']: row for row in edit_list}
         known = KNOWN.get(name, {})
         for r in s.records:
             row = rows.get(r.id)
             if row is None:
                 continue
-            strings = {}            # field index -> bytes or None
-            for i in s.string_fields:
-                w = r.words[i]
-                strings[i] = None if w == 0xFFFFFFFF else r.starts[w]
-            new_strings = dict(strings)
-            for i in s.string_fields:
-                fname = field_name(name, i)
-                if fname in row and fname not in ('id', 'key'):
-                    v = row[fname]
-                    new_strings[i] = None if v is None else encode_text(v)
-            if new_strings != strings:
-                # rebuild the pool: the id first, then each string field in order (each field has its own string)
-                pool = bytearray(r.starts[0] + b'\0')
-                starts = {0: r.starts[0]}
-                n = 1
-                for i in s.string_fields:
-                    v = new_strings[i]
-                    if v is None:
-                        r.words[i] = 0xFFFFFFFF
-                    else:
-                        r.words[i] = len(pool)
-                        starts[len(pool)] = v
-                        pool += v + b'\0'
-                        n += 1
-                r.pool, r.nstrings, r.starts = bytes(pool), n, starts
+            changed += _apply_record(s, r, row, name, known, hash_maps)
+        if name == 'tracks' and edit_list:
+            existing_ids = {r.id for r in s.records}
+            by_id_lower = {r.id.lower(): r for r in s.records}
+            for row in edit_list:
+                rid = row.get('id')
+                if not rid or rid in existing_ids:
+                    continue
+                base_id = row.get('_base_slot') or 'Suzuka'
+                tmpl = by_id_lower.get(str(base_id).lower()) or by_id_lower.get('suzuka') or s.records[-1]
+                new_rec = clone_record(tmpl, rid, s.string_fields)
+                s.records.append(new_rec)
+                existing_ids.add(rid)
+                by_id_lower[rid.lower()] = new_rec
                 changed += 1
-            for i, k in known.items():
-                if not isinstance(k, tuple):
-                    continue
-                kind, fname = k[0], k[1]
-                cnt = k[2] if len(k) > 2 else 1
-                if fname not in row or row[fname] is None:
-                    continue
-                v = row[fname]
-                if kind in hash_maps:
-                    label, hmap = hash_maps[kind]
-                    nw = name_hash(v)
-                    if nw not in hmap and not v.startswith('#'):
-                        raise ValueError(f'{r.id}: {fname} "{v}" is not a {label} ({", ".join(hmap.values())})')
-                    if nw != r.words[i]:
-                        r.words[i] = nw
-                        changed += 1
-                elif kind == 'tyre':
-                    if isinstance(v, str):
-                        lv = v.lower()
-                        if lv not in TYRE_SUPPLIER_CODES:
-                            raise ValueError(f'{r.id}: {fname} "{v}" is not a tyre supplier '
-                                             f'({", ".join(TYRE_SUPPLIERS.values())})')
-                        nw = TYRE_SUPPLIER_CODES[lv]
-                    else:
-                        nw = int(v) & 0xFFFFFFFF
-                    if nw != r.words[i]:
-                        r.words[i] = nw
-                        changed += 1
-                elif kind == 'rgba':
-                    vals = [v] if cnt == 1 else list(v)[:cnt]
-                    for j, rv in enumerate(vals):
-                        nw = _rgba_to_u32(rv)
-                        if nw != r.words[i + j]:
-                            r.words[i + j] = nw
-                            changed += 1
-                elif kind == 'f':
-                    vals = [v] if cnt == 1 else list(v)[:cnt]
-                    for j, fv in enumerate(vals):
-                        fv = float(fv)
-                        old_f = _u32_to_f32(r.words[i + j])
-                        # unchanged values keep their exact bytes (JSON rounding)
-                        if round(old_f, 6) != round(fv, 6):
-                            r.words[i + j] = _f32_to_u32(fv)
-                            changed += 1
-                else:
-                    vals = [v] if cnt == 1 else list(v)[:cnt]
-                    for j, iv in enumerate(vals):
-                        nw = int(iv) & 0xFFFFFFFF
-                        if nw != r.words[i + j]:
-                            r.words[i + j] = nw
-                            changed += 1
+                changed += _apply_record(s, new_rec, row, name, known, hash_maps)
     return changed
 
 

@@ -122,7 +122,7 @@ void drop_target(ImVec2 a, ImVec2 b, std::function<void(const std::string&)> don
 bool drop_hover(ImVec2 a, ImVec2 b);   // a file is being dragged over the window, above this rectangle
 
 // ---------------------------------------------------------------- packs and the loaded data (main.cpp)
-enum Section { TEAMS, DRIVERS, RIMS, STEERING, CREW, CLASSIC, EXTRA, PREVIEW, POINTS, AUDIO, TRACKS, HELMETS, LIVERY, SECTIONS };
+enum Section { TEAMS, DRIVERS, RIMS, STEERING, CREW, CLASSIC, EXTRA, PREVIEW, POINTS, AUDIO, TRACKS, CALENDAR, HELMETS, LIVERY, SECTIONS };
 struct PackRef { std::string name, path; bool season; };
 struct Season {
     Json ents, dyn, roles, figures, orig_drivers, orig_teams, rims;
@@ -130,6 +130,10 @@ struct Season {
     Json engines, engine_own;           // DATABASE/engines.json {team: {onboard, outside}} (recording sets); the game's own
     Json tracks_meta;                   // TRACKS/tracks.json: custom tracks installed per slot id
     Json stock_tracks;                  // fallback stock track rows when pack has no DATABASE/entities.json yet
+    std::vector<std::string> stock_track_ids;  // the 19 stock track slot ids (to distinguish dynamic extra slots)
+    std::vector<std::string> calendar;         // 1..24-round season calendar (track ids)
+    std::vector<std::vector<std::string>> calendar_dates;  // entry n-1 holds the n-round preview
+    std::vector<std::string> stock_calendar;   // 18 stock 2006 GP track ids
     std::vector<std::string> stray_entities;   // any entities.bin outside DATABASE/ (e.g. MAPS/offline.wad/entities.bin)
     std::unordered_map<std::string, Json> files;   // template.json pictures: {"used": [...], "mask": true}
     std::vector<std::string> race_teams, race_drivers, steering_teams, crew_teams, known_teams, classic_models;

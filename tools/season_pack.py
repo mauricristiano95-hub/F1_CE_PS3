@@ -212,6 +212,7 @@ import audio  # noqa: E402
 import build_cache  # noqa: E402
 import car_damage  # noqa: E402
 import car_lods  # noqa: E402
+import calendar_mod  # noqa: E402
 import dynamics  # noqa: E402
 import entities  # noqa: E402
 import gtf  # noqa: E402
@@ -1894,7 +1895,8 @@ def share_files(pack):
     under an archive (*.wad) or USRDIR marker folder, DATABASE/points.txt and grid.txt, PATCHES/, the database the
     launcher's Quick Race driver list reads, and pack.ini: [pack relative paths]."""
     pack = Path(pack)
-    keep = {'pack.ini', 'DATABASE/points.txt', 'DATABASE/grid.txt', 'DATABASE/engines.txt', 'DATABASE/entities.json'}
+    keep = {'pack.ini', 'DATABASE/points.txt', 'DATABASE/grid.txt', 'DATABASE/engines.txt', 'DATABASE/entities.json',
+            calendar_mod.CALENDAR_JSON, calendar_mod.CALENDAR_TXT}
     out = []
     for f in sorted(pack.rglob('*')):
         if not f.is_file():
@@ -2259,10 +2261,16 @@ def cmd_build(usrdir, pack, only=None):
     earlier from the other folders stay as they are."""
     started = time.time()
     pack = Path(pack)
+    if not only or set(only).intersection({'DATABASE', 'DATABASE/entities.json',
+                                           'DATABASE/dynamics.json', calendar_mod.CALENDAR_JSON}):
+        track_merge.validate_track_inputs(pack, Path(usrdir))
     cache = build_cache.Cache(pack / build_cache.FOLDER, build_cache.tools_digest())
     game = Game(usrdir, cache)
-    manifest = json.loads((pack / 'template.json').read_text())
-    drop_unused_textures(pack, manifest)
+    tmpl_path = pack / 'template.json'
+    has_tmpl = tmpl_path.exists()
+    manifest = json.loads(tmpl_path.read_text(encoding='utf-8')) if has_tmpl else {'files': {}}
+    if has_tmpl:
+        drop_unused_textures(pack, manifest)
     if only:
         # the garage sheets (PATCHES) are made from the CREW folders
         only = set(only) | ({'PATCHES'} if any(o.split('/')[0] == 'CREW' for o in only) else set())
@@ -2448,17 +2456,35 @@ def cmd_build(usrdir, pack, only=None):
     if stray:
         print(f'WARNING: stray entities.bin outside DATABASE/ ({", ".join(stray)}) — '
               f'remove it or import the track via the Tracks tab so DATABASE/offline.wad/entities.bin is not overridden')
+    tracks_meta = track_merge.load_tracks_state(pack).get('tracks') or {}
+    extra_tracks = [(sid, info) for sid, info in tracks_meta.items() if info.get('extra')]
     db = pack / 'DATABASE' / 'entities.json'
     database = selected('DATABASE/entities.json')
-    if database and db.exists() and sha1(db) != manifest.get('database'):
+    if database and db.exists() and (sha1(db) != manifest.get('database') or bool(tracks_meta)):
         ents = entities.parse(game.get('offline.wad', 'entities.bin'))
         edits, original = read_entities(db), entities.export(ents)
         n = entities.apply(ents, edits) + entities.arrange(ents, edits, original)
         built_bin = entities.build(ents)
-        # Apply bit-exact float32 / raw_words for any managed custom tracks so minimap coords stay bit-exact
-        for slot_id, tinfo in (track_merge.load_tracks_state(pack).get('tracks') or {}).items():
-            row = next((r for r in edits.get('tracks', []) if r.get('id') == slot_id), None)
-            if row:
+        # Apply bit-exact float32 / raw_words for any managed custom/extra tracks (preserving edits['tracks'] order)
+        rows_by_id = {r.get('id'): r for r in edits.get('tracks', []) if r.get('id')}
+        ordered_meta = []
+        seen_meta = set()
+        for r in edits.get('tracks', []):
+            sid = r.get('id')
+            if sid in tracks_meta and sid not in seen_meta:
+                ordered_meta.append((sid, tracks_meta[sid]))
+                seen_meta.add(sid)
+        for sid, tinfo in tracks_meta.items():
+            if sid not in seen_meta:
+                ordered_meta.append((sid, tinfo))
+        for slot_id, tinfo in ordered_meta:
+            row = rows_by_id.get(slot_id)
+            if tinfo.get('extra'):
+                built_bin = track_merge.apply_extra_track_to_bin(
+                    built_bin, slot_id, tinfo.get('base_slot') or 'Suzuka', row, tinfo.get('raw_words')
+                )
+                n = max(n, 1)
+            elif row:
                 built_bin = track_merge.apply_track_patch_to_bin(built_bin, slot_id, row, tinfo.get('raw_words'))
                 n = max(n, 1)
         if n:
@@ -2466,16 +2492,69 @@ def cmd_build(usrdir, pack, only=None):
             print(f'DATABASE/entities.json: {n} change(s)')
             build_driver_figures(game, edits, outputs, cache)
     db = pack / 'DATABASE' / 'dynamics.json'
-    if database and db.exists() and sha1(db) != manifest.get('dynamics'):
-        dyn = dynamics.parse(game.get('offline.wad', 'dynamics.bin'))
-        n = dynamics.apply(dyn, json.loads(db.read_text(encoding='utf-8')))
+    if database and ((db.exists() and sha1(db) != manifest.get('dynamics')) or bool(extra_tracks)):
+        stock_dyn_bin = game.get('offline.wad', 'dynamics.bin')
+        existing_dyn_path = pack / 'DATABASE' / 'offline.wad' / 'dynamics.bin'
+        existing_dyn_bin = existing_dyn_path.read_bytes() if existing_dyn_path.exists() else None
+        dyn = dynamics.parse(stock_dyn_bin)
+        n = dynamics.apply(dyn, json.loads(db.read_text(encoding='utf-8'))) if db.exists() else 0
+        built_dyn = dynamics.build(dyn)
+        for slot_id, tinfo in extra_tracks:
+            slot_folder = (tinfo.get('slot_folder') or slot_id).lower()
+            cur_d = dynamics.parse(built_dyn)
+            if dynamics.name_key(slot_folder) not in cur_d['sections'][7]['records']:
+                key = dynamics.name_key(slot_folder)
+                if not existing_dyn_bin or key not in dynamics.parse(existing_dyn_bin)['sections'][7]['records']:
+                    raise ValueError(f'{slot_id}: missing physics for {slot_folder}, restore from backup or reimport')
+                built_dyn = dynamics.upsert_track_physics(
+                    built_dyn, slot_folder, (tinfo.get('base_slot') or 'Suzuka').lower(), donor_bin=existing_dyn_bin
+                )
+                n = max(n, 1)
         if n:
-            outputs['DATABASE/offline.wad/dynamics.bin'] = dynamics.build(dyn)
+            outputs['DATABASE/offline.wad/dynamics.bin'] = built_dyn
             print(f'DATABASE/dynamics.json: {n} change(s)')
     db = pack / 'DATABASE' / 'entities.json'
     if database and db.exists():
         write_grid(pack, read_entities(db))
         write_engines(pack)
+    calendar_sel = selected(calendar_mod.CALENDAR_JSON) or selected('DATABASE')
+    if calendar_sel:
+        cal = calendar_mod.load_calendar(pack, strict=True)
+        cal_txt_path = pack / calendar_mod.CALENDAR_TXT
+        career_bin_path = pack / calendar_mod.CAREER_BIN_REL
+        if calendar_mod.is_custom_calendar(cal):
+            stock_ent_export = entities.export(entities.parse(game.get('offline.wad', 'entities.bin')))
+            if db.exists():
+                cal_ent_rows = read_entities(db).get('tracks', [])
+            elif 'DATABASE/offline.wad/entities.bin' in outputs:
+                cal_ent_rows = entities.export(entities.parse(outputs['DATABASE/offline.wad/entities.bin']))['tracks']
+            else:
+                cal_ent_rows = stock_ent_export.get('tracks', [])
+            known_ids = {r.get('id') for r in cal_ent_rows if r.get('id')}
+            missing = [tid for tid in cal if tid not in known_ids]
+            if missing:
+                print(f'DATABASE/calendar.json: unknown track slot(s) {", ".join(missing)}, nothing built')
+                return 1
+            career_bytes = calendar_mod.patch_career_bin(
+                game.get('offline.wad', 'career.bin'), cal, cal_ent_rows, stock_ent_export
+            )
+            outputs[calendar_mod.CAREER_BIN_REL] = career_bytes
+            if len(cal) == 18:
+                cal_txt_path.parent.mkdir(parents=True, exist_ok=True)
+                cal_txt_path.write_text(calendar_mod.build_calendar_txt(cal), encoding='utf-8', newline='\n')
+                print(f'{calendar_mod.CALENDAR_TXT}: built (18 rounds)')
+            else:
+                if cal_txt_path.exists():
+                    cal_txt_path.unlink()
+                    print(f'{calendar_mod.CALENDAR_TXT}: removed (World Championship stays 18 rounds)')
+                print(f'{calendar_mod.CAREER_BIN_REL}: built ({len(cal)} rounds, Career Mode; World Championship stays 18 rounds)')
+        else:
+            if cal_txt_path.exists():
+                cal_txt_path.unlink()
+                print(f'{calendar_mod.CALENDAR_TXT}: removed (back to the 2006 order)')
+            if career_bin_path.exists() and calendar_mod.CAREER_BIN_REL not in outputs:
+                career_bin_path.unlink()
+                print(f'{calendar_mod.CAREER_BIN_REL}: removed (back to the 2006 order)')
     for rel in manifest.get('built', []):
         if (selected(rel) or rel == sheet_out) and rel not in outputs and (pack / rel).exists():
             (pack / rel).unlink()
@@ -2488,7 +2567,8 @@ def cmd_build(usrdir, pack, only=None):
     manifest['built'] = sorted(set(outputs) | {rel for rel in manifest.get('built', []) if not selected(rel) and
                                                 (pack / rel).exists()})
     manifest['generated'] = generated
-    (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
+    if has_tmpl:
+        (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
     if not only:
         cache.prune(started)
     print(f'{pack}: {len(outputs)} game file(s) in {time.time() - started:.0f} s')

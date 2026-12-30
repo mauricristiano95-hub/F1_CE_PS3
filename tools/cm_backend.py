@@ -43,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import audio  # noqa: E402
+import calendar_mod  # noqa: E402
 import gtf  # noqa: E402
 import season_pack  # noqa: E402
 import track_merge  # noqa: E402
@@ -312,6 +313,11 @@ def cmd_open(a):
     if stray_entities:
         log.append(f'WARNING: stray entities.bin outside DATABASE/ ({", ".join(stray_entities)}) — '
                    f'this can override custom drivers in-game; import tracks via the Tracks tab instead')
+    stock_tracks = (original or {}).get('tracks') or []
+    stock_track_ids = [t['id'] for t in stock_tracks]
+    pack_ent_bin = pack / 'DATABASE' / 'offline.wad' / 'entities.bin'
+    if ents is None and pack_ent_bin.exists():
+        stock_tracks = entities.export(entities.parse(pack_ent_bin.read_bytes())).get('tracks') or stock_tracks
     return {
         'ents': ents, 'dyn': dyn, 'roles': roles, 'files': files, 'figures': figures,
         'has_template': bool(manifest), 'specular_maps': 'specular_maps' in manifest,
@@ -329,7 +335,11 @@ def cmd_open(a):
         'engines': audio.engine_choices(load_json(pack / audio.ENGINES_JSON)),
         'engine_own': {t: audio.engine_sets(t) for t in audio.TEAM_SOUNDS},
         'tracks_meta': track_merge.load_tracks_state(pack).get('tracks') or {}, 'stray_entities': stray_entities,
-        'stock_tracks': (original or {}).get('tracks') or [],
+        'stock_tracks': stock_tracks, 'stock_track_ids': stock_track_ids,
+        'calendar': calendar_mod.load_calendar(pack) or list(calendar_mod.STOCK_CALENDAR),
+        'stock_calendar': list(calendar_mod.STOCK_CALENDAR),
+        'calendar_dates': [calendar_mod.format_round_dates(n)
+                           for n in range(1, calendar_mod.MAX_ROUNDS + 1)],
         'log': log,
     }
 
@@ -576,8 +586,15 @@ def cmd_track_import(a):
     usr = usrdir(a.get('game'))
     if not usr:
         raise ValueError('importing a track needs the game folder')
-    res = track_merge.import_track(Path(a['pack']), Path(a['src']), usr)
-    msg = (f"track '{res['name']}' imported into slot {res['slot']} ({res['slot_folder']}): "
+    res = track_merge.import_track(
+        Path(a['pack']),
+        Path(a['src']),
+        usr,
+        mode=a.get('mode') or 'auto',
+        target_slot=a.get('target_slot') or None,
+    )
+    where = f"extra slot {res['slot_number']} ({res['slot']})" if res.get('extra') else f"slot {res['slot']}"
+    msg = (f"track '{res['name']}' imported into {where} ({res['slot_folder']}): "
            f"{res['installed_count']} file(s) ({res['source']})")
     if res['stripped']:
         msg += f"; stripped {', '.join(res['stripped'])}"
@@ -594,10 +611,20 @@ def cmd_track_revert(a):
     return res
 
 
+def cmd_track_remove(a):
+    usr = usrdir(a.get('game'))
+    if not usr:
+        raise ValueError('removing an extra track needs the game folder')
+    res = track_merge.remove_extra_track(Path(a['pack']), a['slot'], usr)
+    print(f"extra track slot {res['slot']} ({res['slot_folder']}) removed")
+    return res
+
+
 COMMANDS = {'open': cmd_open, 'rims': cmd_rims, 'own_rims': cmd_own_rims, 'new_maker': cmd_new_maker, 'backdrop': cmd_backdrop,
             'helmet_model': cmd_helmet_model, 'driver_model': cmd_driver_model, 'commentary': cmd_commentary,
             'clip_play': cmd_clip_play, 'engine_play': cmd_engine_play, 'engine_decode': cmd_engine_decode, 'music': cmd_music, 'play': cmd_play, 'stop': cmd_stop,
             'track_import': cmd_track_import, 'track_revert': cmd_track_revert,
+            'track_remove': cmd_track_remove,
             'ping': lambda a: 'pong'}
 
 

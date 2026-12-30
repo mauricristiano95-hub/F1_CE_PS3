@@ -2,6 +2,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <vector>
 
 #include "kernel.h"
 
@@ -46,6 +47,9 @@ struct EngineSound {
     int number = -1;
 };
 const std::map<std::string, EngineSound>& engine_values();
+
+// DATABASE/calendar.txt of the season pack: 18 track slot IDs (Round 1..18) for World Championship mode.
+const std::vector<std::string>& calendar_tracks();
 
 // Driver 3-letter abbreviations from the active season pack's entities.bin (Section 0, word 6/8), keyed by id_hash.
 const std::map<u32, std::string>& driver_codes();

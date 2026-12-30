@@ -99,7 +99,20 @@ PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cp
           0x5514A0: "jobpoll_551410",   # spu_pm.cpp: the MP3 decoder's "queue done?" poll
           0x536E7C: "mp3_result_536e7c",   # spu_pm.cpp: negative MP3 decode results (music ring overrun)
           0x5BBBB4: "audio_cmd",   # hle_misc.cpp: the sound engine's command dispatch (F1CE_AUDIO_CMD_LOG)
-          0x7534C: "lua_script_loaded", 0x75428: "lua_script_ran",   # hle_frontend.cpp: front-end script loader
+          0x75348: "lua_script_pre_load", 0x7534C: "lua_script_loaded", 0x75428: "lua_script_ran",   # hle_frontend.cpp: front-end script loader
+          0x2036C4: "extra_overall_2036c4_probe", 0x1FCBF4: "extra_overall_1fcbf4_probe",   # extra_tracks.cpp
+          0x248518: "extra_overall_248518_probe", 0x202A28: "extra_tt_202a28_probe",
+          0x247F0C: "extra_tt_247f0c_probe", 0x61EFEC: "extra_tt_61efec_probe", 0x621AEC: "extra_tt_621aec_probe",
+          0x2011B8: "extra_trophy_save1_probe", 0x2011D0: "extra_trophy_skip1_probe",
+          0x201274: "extra_trophy_query_probe",
+          0x1FE460: "extra_trophy_save3_probe", 0x1FE474: "extra_trophy_skip3_probe",
+          0x249FDC: "wc_calendar_start_probe", 0x24A030: "wc_calendar_after_race_probe",
+          0x24A004: "wc_calendar_next_track_probe", 0x1FD34C: "wc_calendar_wincheck_probe",
+          0x28D768: "career_len_28d768_probe", 0x28EC74: "career_len_28ec74_probe",
+          0x2B1DBC: "career_len_2b1dbc_probe",
+          0x26BA30: "career_len_cseason_probe", 0x26BBF0: "career_len_cseason_probe",
+          0x1EB0B8: "extra_setup_save_probe", 0x1EB154: "extra_setup_load1_probe",
+          0x1EB180: "extra_setup_load2_save_probe", 0x1EB194: "extra_setup_load2_probe",
           0x652494: "lineup_speech", 0x4C71CC: "lineup_engine", 0x4BE910: "lineup_player",   # lineup.cpp: season packs
           0x5B488: "lineup_engine_sets",   # lineup.cpp: before a race loads its cars' engine recordings
           0x4A528: "wad_entry_name",   # mods.cpp: archive entry names asked for (F1CE_WAD_NAMES)
