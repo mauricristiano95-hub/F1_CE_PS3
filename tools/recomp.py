@@ -82,6 +82,7 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x154624: "replay_tv_world_hook"}   # hle_replay.cpp: TV/replay world capture + keep camera on pitting car
 # debug probes: runtime code called with the context before the instruction at that address
 PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cpp
+          0x1092A8: "ai_team_chassis_probe",   # hle_physics.cpp: AI inherits team cog/inv_inertia/mass from dynamics.bin sec 1
           0x43EBA8: "exposure_probe",   # hle_exposure.cpp: the scene luminance's target, before its adaptation
           0x10E6F8: "engine_blowout_probe",  # scheduled failure sets engine power to zero
           0x249518: "shake_tick_probe", 0x249B38: "shake_tick_probe",   # hle_physics.cpp: before a main loop tick

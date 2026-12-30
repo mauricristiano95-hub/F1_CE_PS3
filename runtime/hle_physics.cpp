@@ -204,6 +204,36 @@ bool wheel_update_hook(PPUContext& c) {
     return false;
 }
 
+// Probe at 0x1092A8 in sub_0010926C: AI cars load the shared "ai" Section 1 record into car+0x560, and
+// sub_0010926C fetches the team's own Section 1 record onto the stack at r1+0x70 just to restore drag.
+// Copy the team's cog_offset_xyz (+0x30..0x38), inv_inertia_xyz (+0x40..0x48), and dry_mass_kg (+0x4C)
+// as raw bit-exact u32 words so AI cars with custom wheelbases/tracks/mass stay stable without external hooks.
+// On stock 2006 packs all 7 words match "ai" identically, so nothing changes.
+void ai_team_chassis_probe(PPUContext& c) {
+    if (g_online_image) return;
+    const u32 rec = (u32)(c.r[1] + 0x70u);
+    const u32 car = (u32)c.r[29];
+    if (rec < 0x100000u || car < 0x100000u) return;
+    static const u32 kOffs[] = { 0x30u, 0x34u, 0x38u, 0x40u, 0x44u, 0x48u, 0x4Cu };
+    bool changed = false;
+    for (u32 o : kOffs) {
+        const u32 v = ld32(rec + o);
+        const u32 dst = car + 0x560u + o;
+        if (ld32(dst) != v) {
+            st32(dst, v);
+            changed = true;
+        }
+    }
+    if (changed) {
+        const u32 team = ld32(car + 0x100Cu);
+        LOG_I("ai_team_chassis: car=%08x team=%08x inv_i=(%.5f,%.5f,%.5f) cog=(%.3f,%.3f,%.3f) mass=%.1f",
+              car, team,
+              ldf32(car + 0x5A0u), ldf32(car + 0x5A4u), ldf32(car + 0x5A8u),
+              ldf32(car + 0x590u), ldf32(car + 0x594u), ldf32(car + 0x598u),
+              ldf32(car + 0x5ACu));
+    }
+}
+
 // Debug: F1CE_PHYS_PROBE=<s>,<ea hex>: the update of the quad at <ea> (a car object + 0x910) in 0x117ed0, 40 ticks
 void probe_1187ec(PPUContext& c) {
     static const char* spec = getenv("F1CE_PHYS_PROBE");
