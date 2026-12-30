@@ -191,6 +191,7 @@ RSX memory, and a pack of 2048x2048 liveries can fill it (the second race load h
 Season packs made before the specular maps were named get the roles and the _reflection.png files on their next build
 (and those made before 2026-11-30 the new masks of the liveries without a reflection map).
 """
+import re
 import concurrent.futures
 import configparser
 import contextlib
@@ -215,6 +216,7 @@ import car_lods  # noqa: E402
 import dynamics  # noqa: E402
 import entities  # noqa: E402
 import gtf  # noqa: E402
+import pit12  # noqa: E402
 import sg  # noqa: E402
 import track_merge  # noqa: E402
 import wad  # noqa: E402
@@ -810,11 +812,12 @@ def grid_defaults(ents):
     """Gives the race teams without a grid_group the game's and their drivers without a grid_pace 50; returns how
     many values were added (packs made before 2026-11-29 have none)."""
     n = 0
-    teams = ents.get('teams', [])[:entities.RACE_TEAMS]
+    race_team_ids = set(entities.race_ids(ents)[0])
+    teams = [t for t in ents.get('teams', []) if t.get('id') in race_team_ids]
     seated = {t.get(k) for t in teams for k in ('driver1', 'driver2')}
     for i, t in enumerate(teams):
         if 'grid_group' not in t:
-            t['grid_group'] = GRID_GROUPS.get(t['id'], GRID_BY_POSITION[i])
+            t['grid_group'] = GRID_GROUPS.get(t['id'], GRID_BY_POSITION[i] if i < len(GRID_BY_POSITION) else 4.0)
             n += 1
     for d in ents.get('drivers', []):
         if d['id'] in seated and 'grid_pace' not in d:
@@ -914,11 +917,16 @@ def game_driver_positions(game):
     return out
 
 
-def build_driver_positions(game, pack, outputs, selected):
+def build_driver_positions(game, pack, outputs, selected, manifest=None):
     f = Path(pack) / DRIVER_POSITIONS
     edits = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
+    aliases = (manifest or {}).get('grid_aliases', {})
     for team, pos in edits.items():
-        ap = attach_points(game, TEAMS[team]) if team in TEAMS else None
+        donor = team
+        if team not in TEAMS:
+            amap = aliases.get(f'CARS/{team}') or {}
+            donor = next((old for old in amap if old in TEAMS), None)
+        ap = attach_points(game, TEAMS[donor]) if donor in TEAMS else None
         rel = f'CARS/{team}/{ap[0]}/{ap[1]}' if ap else None
         if not rel or not selected(rel):
             continue
@@ -2178,7 +2186,10 @@ def map_icon_cells(game, pack):
     db = Path(pack) / 'DATABASE' / 'entities.json'
     rows = {t['id']: t for t in read_entities(db).get('teams', [])} if db.exists() else {}
     out = {}
-    for t in original['teams'][:entities.RACE_TEAMS]:
+    race_team_ids = entities.race_ids(original)[0]
+    for t in original['teams']:
+        if t['id'] not in race_team_ids:
+            continue
         r = rows.get(t['id'], {})
         out[t['id']] = (int(r.get('map_icon_u', t['map_icon_u'])), int(r.get('map_icon_v', t['map_icon_v'])))
     return out
@@ -2254,6 +2265,11 @@ def finish_template(pack, manifest):
     print(f'{pack}: template written: ' + ', '.join(f'{k} {v}' for k, v in sorted(groups.items())) + ' images')
 
 
+def grid_base(game, pack):
+    seed = pack / 'DATABASE/grid_base.bin'
+    return entities.parse(seed.read_bytes() if seed.is_file() else game.get('offline.wad', 'entities.bin'))
+
+
 def cmd_build(usrdir, pack, only=None):
     """only: build just these pack folders (CARS/Renault, DRIVERS/jbutton, WHEELS, DATABASE, ...): the files built
     earlier from the other folders stay as they are."""
@@ -2273,7 +2289,7 @@ def cmd_build(usrdir, pack, only=None):
     db = pack / 'DATABASE' / 'entities.json'
     if db.exists() and selected('DATABASE/entities.json'):
         problems = entities.lineup_problems(read_entities(db),
-                                            entities.export(entities.parse(game.get('offline.wad', 'entities.bin'))))
+                                            entities.export(grid_base(game, pack)))
         if problems:      # before the slow part and before any built file changes
             print('DATABASE/entities.json: the line-up is not valid, nothing built:\n  ' + '\n  '.join(problems) +
                   '\nOpen the pack in the Content Manager to repair it.')
@@ -2431,7 +2447,8 @@ def cmd_build(usrdir, pack, only=None):
                 (m['material'], m['texture'], m['path'], data, race))
     for key in sorted(set(sg_changes) | set(imported) | set(mask_adds)):
         group, archive, path = key
-        data = imported.get(key) or game.get(archive, path)
+        seed = pack / 'DATABASE' / 'asset_base' / group / archive.replace('.wad', '.seed') / path
+        data = imported.get(key) or (seed.read_bytes() if seed.is_file() else game.get(archive, path))
         if key in sg_changes:
             data = sg.replace_textures(data, sg_changes[key])
         for material, name, tex_path, tex, race in mask_adds.get(key, []):
@@ -2443,15 +2460,16 @@ def cmd_build(usrdir, pack, only=None):
         generated = manifest.get('generated', {})
     if selected('PATCHES'):
         build_garage(game, pack, manifest, outputs)
-    build_driver_positions(game, pack, outputs, selected)
+    build_driver_positions(game, pack, outputs, selected, manifest)
     stray = track_merge.find_stray_entities_bins(pack)
     if stray:
         print(f'WARNING: stray entities.bin outside DATABASE/ ({", ".join(stray)}) — '
               f'remove it or import the track via the Tracks tab so DATABASE/offline.wad/entities.bin is not overridden')
     db = pack / 'DATABASE' / 'entities.json'
     database = selected('DATABASE/entities.json')
-    if database and db.exists() and sha1(db) != manifest.get('database'):
-        ents = entities.parse(game.get('offline.wad', 'entities.bin'))
+    has_grid_base = (pack / 'DATABASE/grid_base.bin').is_file()
+    if database and db.exists() and (sha1(db) != manifest.get('database') or has_grid_base):
+        ents = grid_base(game, pack)
         edits, original = read_entities(db), entities.export(ents)
         n = entities.apply(ents, edits) + entities.arrange(ents, edits, original)
         built_bin = entities.build(ents)
@@ -2461,12 +2479,12 @@ def cmd_build(usrdir, pack, only=None):
             if row:
                 built_bin = track_merge.apply_track_patch_to_bin(built_bin, slot_id, row, tinfo.get('raw_words'))
                 n = max(n, 1)
-        if n:
+        if n or has_grid_base:
             outputs['DATABASE/offline.wad/entities.bin'] = built_bin
             print(f'DATABASE/entities.json: {n} change(s)')
-            build_driver_figures(game, edits, outputs, cache)
+            build_driver_figures(game, edits, outputs, cache, manifest)
     db = pack / 'DATABASE' / 'dynamics.json'
-    if database and db.exists() and sha1(db) != manifest.get('dynamics'):
+    if database and db.exists() and (sha1(db) != manifest.get('dynamics') or has_grid_base):
         dyn = dynamics.parse(game.get('offline.wad', 'dynamics.bin'))
         n = dynamics.apply(dyn, json.loads(db.read_text(encoding='utf-8')))
         if n:
@@ -2476,8 +2494,132 @@ def cmd_build(usrdir, pack, only=None):
     if database and db.exists():
         write_grid(pack, read_entities(db))
         write_engines(pack)
+    pit12_keep = set()
+    if selected('DATABASE') or selected('TRACKS'):
+        if db.exists():
+            pit12_teams = read_entities(db).get('teams', [])
+        elif 'DATABASE/offline.wad/entities.bin' in outputs:
+            pit12_teams = entities.export(entities.parse(outputs['DATABASE/offline.wad/entities.bin'])).get('teams', [])
+        else:
+            pit12_teams = entities.export(entities.parse(game.get('offline.wad', 'entities.bin'))).get('teams', [])
+        n_modern_teams = sum(
+            1 for t in pit12_teams
+            if t.get('era') == 'current' and (t.get('id') or '').lower() != 'online'
+        )
+        if n_modern_teams >= 12:
+            pit12_sig = sha1(Path(pit12.__file__))[:12]
+            custom_slots = set()
+            # 1. Patch custom track .tbf files inside pack (e.g. TRACKS/<slot>/USRDIR/tracks/<slot>/<slot>.tbf)
+            for tbf_path in sorted(pack.rglob('*.tbf')):
+                rel_parts = tbf_path.relative_to(pack).parts
+                if not rel_parts or rel_parts[0].lower() == 'database':
+                    continue
+                lo_parts = [p.lower() for p in rel_parts]
+                if 'usrdir' not in lo_parts:
+                    continue
+                slot = tbf_path.stem.lower()
+                custom_slots.add(slot)
+                custom_rel = tbf_path.relative_to(pack).as_posix()
+                try:
+                    raw_tbf = tbf_path.read_bytes()
+                    if generated.get(custom_rel) != pit12_sig or not pit12.is_patched_tbf(raw_tbf):
+                        patched_tbf, rep = pit12.patch_tbf_bytes(raw_tbf, track_name=tbf_path.stem)
+                        tbf_path.write_bytes(patched_tbf)
+                        generated[custom_rel] = pit12_sig
+                        print(f'{custom_rel}: pit12 patched '
+                              f'(ps12={rep["pitstop12"]["method"]}, ig23={rep["ingarage23"]["method"]}, '
+                              f'ig24={rep["ingarage24"]["method"]})')
+                except Exception as e:
+                    print(f'WARNING: pit12 skipped custom track {custom_rel}: {e}')
+            # 2. Generate loose patched .tbf overrides for all stock tracks not overridden by a custom track
+            stock_tracks_dir = Path(usrdir) / 'tracks'
+            if stock_tracks_dir.is_dir():
+                n_built_pit12 = 0
+                n_cached_pit12 = 0
+                for tbf_path in sorted(stock_tracks_dir.glob('*/*.tbf')):
+                    slot = tbf_path.parent.name
+                    if slot.lower() in custom_slots or tbf_path.stem.lower() in custom_slots:
+                        continue
+                    rel = f'DATABASE/USRDIR/tracks/{slot}/{tbf_path.name}'
+                    cache_key = f'{sha1(tbf_path)}:{pit12_sig}'
+                    if generated.get(rel) == cache_key and (pack / rel).exists():
+                        pit12_keep.add(rel)
+                        n_cached_pit12 += 1
+                        continue
+                    try:
+                        patched_tbf, _ = pit12.patch_tbf_bytes(tbf_path.read_bytes(), track_name=slot)
+                        outputs[rel] = patched_tbf
+                        generated[rel] = cache_key
+                        n_built_pit12 += 1
+                    except Exception as e:
+                        print(f'WARNING: pit12 skipped stock track {slot}: {e}')
+                if n_built_pit12 or n_cached_pit12:
+                    print(f'pit12 (12th team pitbox & garages): {n_built_pit12} built, {n_cached_pit12} up to date')
+        else:
+            for rel in list(generated):
+                if rel.startswith('DATABASE/USRDIR/tracks/') and rel.endswith('.tbf'):
+                    generated.pop(rel, None)
+    aliases = manifest.get('grid_aliases', {})
+    if aliases:
+        for rel in list(outputs):
+            group = group_of(rel)
+            if group not in aliases:
+                continue
+            target = rel[len(group):]
+            items = sorted(((k, v) for k, v in aliases[group].items() if k), key=lambda kv: -len(kv[0]))
+            if items:
+                pat = re.compile('|'.join(re.escape(k) for k, _ in items), flags=re.I)
+                by_lo = {k.lower(): v for k, v in items}
+                target = pat.sub(lambda m: by_lo[m[0].lower()].lower() if m[0].islower() else by_lo[m[0].lower()], target)
+            outputs[group + target] = outputs.pop(rel)
+        for rel, source in manifest['grid_assets'].items():
+            if selected(rel) and rel not in outputs:
+                outputs[rel] = (pack / 'DATABASE/asset_base' / source).read_bytes()
+        # Backfill 3D Garage Select backboards & desks for custom teams (including packs created before this existed)
+        for grp, amap in aliases.items():
+            if not grp.startswith('CARS/'):
+                continue
+            ct = grp.split('/', 1)[1]
+            donor = next((old for old in amap if old in TEAMS), None)
+            if not donor:
+                continue
+            for arch in ('offline.wad', 'stream.wad'):
+                for kind in ('Backboards', 'Desks'):
+                    out_rel = f'{grp}/{arch}/Models/TextureSwaps/GarageScreen_{kind}_{ct}.gtf'
+                    if out_rel in outputs or (pack / out_rel).is_file():
+                        continue
+                    src_wad_path = f'Models/TextureSwaps/GarageScreen_{kind}_{donor}.gtf'
+                    w_obj = game.wads.get(arch)
+                    if w_obj and wad.name_hash(src_wad_path) in w_obj.by_hash:
+                        data_g = game.get(arch, src_wad_path)
+                        seed_rel = f'{grp}/{arch.replace(".wad", ".seed")}/{src_wad_path}'
+                        sf = pack / 'DATABASE/asset_base' / seed_rel
+                        sf.parent.mkdir(parents=True, exist_ok=True)
+                        sf.write_bytes(data_g)
+                        manifest.setdefault('grid_assets', {})[out_rel] = seed_rel
+                        outputs[out_rel] = data_g
+        # Different models can share a texture cache key. Keep the original
+        # names for texture editing and isolate only the runtime scene paths.
+        tex_rewrites = dict(manifest.get('grid_tex_rewrites') or {})
+        if 'CARS/ForceIndia' not in tex_rewrites and 'CARS/ForceIndia' in aliases:
+            tex_rewrites['CARS/ForceIndia'] = [['textures/midland06_', 'textures/vjm01fi08_']]
+        for rel, data in list(outputs.items()):
+            grp = group_of(rel)
+            rules = tex_rewrites.get(grp)
+            if not rules:
+                continue
+            lo = rel.lower()
+            if lo.endswith('/carparts.sg') or lo.endswith('_fe.sg') or lo.endswith('steeringwheel.sg'):
+                patched = data
+                for old_s, new_s in rules:
+                    ob, nb = old_s.encode('ascii'), new_s.encode('ascii')
+                    if len(ob) == len(nb):
+                        patched = patched.replace(ob, nb)
+                outputs[rel] = patched
     for rel in manifest.get('built', []):
-        if (selected(rel) or rel == sheet_out) and rel not in outputs and (pack / rel).exists():
+        if rel in manifest.get('grid_assets', {}):
+            continue
+        if (selected(rel) or rel == sheet_out) and rel not in outputs and rel not in pit12_keep and (pack / rel).exists():
             (pack / rel).unlink()
             print(f'{rel}: removed (back to the original)')
     for rel, data in outputs.items():
@@ -2485,7 +2627,7 @@ def cmd_build(usrdir, pack, only=None):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
         print(f'{rel}: built ({len(data)} bytes)')
-    manifest['built'] = sorted(set(outputs) | {rel for rel in manifest.get('built', []) if not selected(rel) and
+    manifest['built'] = sorted(set(outputs) | pit12_keep | {rel for rel in manifest.get('built', []) if not selected(rel) and
                                                 (pack / rel).exists()})
     manifest['generated'] = generated
     (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
@@ -2505,19 +2647,29 @@ def unpack_cached(job):
     return data
 
 
-def build_driver_figures(game, ents, outputs, cache):
+def build_driver_figures(game, ents, outputs, cache, manifest=None):
     """Garage and podium figure files for every driver whose abbreviation the pack changed to one the game has no
     figure for: a copy of the driver's files (with the pack's edited figure textures) under the new name (the game
     opens them by name hash, so case does not matter)."""
     original = {d['id']: d for d in entities.export(entities.parse(game.get('offline.wad', 'entities.bin')))['drivers']}
+    aliases = (manifest or {}).get('grid_aliases', {})
+    grid_asset_targets = {rel.split('/', 2)[2].lower() for rel in (manifest or {}).get('grid_assets', {}) if rel.count('/') >= 2}
     copies = {}         # output -> unpack_cached job (LZSS in Python: half a second each)
     for d in ents.get('drivers', []):
-        old, new = (original.get(d.get('id')) or {}).get('abbreviation'), d.get('abbreviation')
+        did = d.get('id')
+        old = (original.get(did) or {}).get('abbreviation')
+        if not old and did:
+            # Custom driver added via team_grid: recover donor stock abbreviation from grid_aliases
+            amap = aliases.get(f'DRIVERS/{did}') or {}
+            donor_did = next((k for k in amap if k in original), None)
+            if donor_did:
+                old = original[donor_did].get('abbreviation')
+        new = d.get('abbreviation')
         if not old or not new or new.lower() == old.lower():
             continue
         for src, dst in zip(figure_files(old), figure_files(new)):
             for archive in game.where(src):
-                if game.where(dst):
+                if game.where(dst) or f'{archive}/{dst}'.lower() in grid_asset_targets:
                     continue
                 edited = [data for rel, data in outputs.items() if rel.endswith(f'/{archive}/{src}')]
                 copies.pop(out := f'DATABASE/{archive}/{dst}', None)

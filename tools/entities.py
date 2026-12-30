@@ -410,7 +410,11 @@ def apply(sections, edits):
                     label, hmap = hash_maps[kind]
                     nw = name_hash(v)
                     if nw not in hmap and not v.startswith('#'):
-                        raise ValueError(f'{r.id}: {fname} "{v}" is not a {label} ({", ".join(hmap.values())})')
+                        if name == 'tracks' and fname in ('pole_2005_driver', 'lap_record_driver',
+                                                          'winner_2005_driver', 'winner_2005_team') and hmap:
+                            nw = next(iter(hmap))
+                        else:
+                            raise ValueError(f'{r.id}: {fname} "{v}" is not a {label} ({", ".join(hmap.values())})')
                     if nw != r.words[i]:
                         r.words[i] = nw
                         changed += 1
@@ -458,8 +462,13 @@ def seats(teams, ids):
 
 
 def race_ids(original):
-    """The ids of the season's teams and drivers, in the game's order."""
-    return ([t['id'] for t in original['teams'][:RACE_TEAMS]], [d['id'] for d in original['drivers'][:RACE_DRIVERS]])
+    """The ids of the season's teams and drivers, in the game's order (supports 10..13 modern teams)."""
+    total_teams = len(original.get('teams') or [])
+    if total_teams >= 21:
+        n = max(10, min(13, total_teams - 11))
+    else:
+        n = min(RACE_TEAMS, total_teams)
+    return ([t['id'] for t in original['teams'][:n]], [d['id'] for d in original['drivers'][:2 * n]])
 
 
 def lineup_problems(edits, original):
@@ -477,7 +486,7 @@ def lineup_problems(edits, original):
         taken.setdefault(t.get(k), []).append(f'{t["id"]} {k}')
     for d, where in taken.items():
         if d not in driver_ids:
-            out.append(f'{", ".join(where)}: "{d}" is not one of the {RACE_DRIVERS} race drivers')
+            out.append(f'{", ".join(where)}: "{d}" is not one of the {len(driver_ids)} race drivers')
         elif len(where) > 1:
             out.append(f'driver {d} has {len(where)} seats: {", ".join(where)}')
     out += [f'driver {d} has no seat' for d in driver_ids if d not in taken]
@@ -557,16 +566,16 @@ def arrange(sections, edits, original):
     want = [t['id'] for t in edits['teams'] if t['id'] in team_ids]
     if want != team_ids:
         pick = [team_ids.index(i) for i in want]
-        teams[:RACE_TEAMS] = [teams[n] for n in pick]
-        cars[:RACE_TEAMS] = [cars[n] for n in pick]
-        for n, r in enumerate(teams[:RACE_TEAMS]):
+        teams[:len(team_ids)] = [teams[n] for n in pick]
+        cars[:len(team_ids)] = [cars[n] for n in pick]
+        for n, r in enumerate(teams[:len(team_ids)]):
             r.words[TEAM_ORDER_WORD] = n
         changed += 1
     want = wanted_drivers(edits, original)
     if want:
-        by_id = {r.id: r for r in drivers[:RACE_DRIVERS]}
-        drivers[:RACE_DRIVERS] = [by_id[i] for i in want]
-        for n, r in enumerate(drivers[:RACE_DRIVERS]):
+        by_id = {r.id: r for r in drivers[:len(want)]}
+        drivers[:len(want)] = [by_id[i] for i in want]
+        for n, r in enumerate(drivers[:len(want)]):
             r.words[DRIVER_ORDER_WORD] = n
         changed += 1
     return changed
