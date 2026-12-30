@@ -6,6 +6,8 @@ the runtime overrides (runtime/mods.cpp). The original game files are only read.
   python -I tools/season_pack.py build <USRDIR> <MODS/pack | PLAYER_HELMETS/pack> [--only CARS/Renault,...]
   python -I tools/season_pack.py tyremaker <MODS/pack> <name> [--like Bridgestone|Michelin]
   python -I tools/season_pack.py wheelmodels <USRDIR> <MODS/pack>    adds WHEELS/model to a pack made without --models
+  python -I tools/season_pack.py teamwheels <USRDIR> <MODS/pack> <Team|all>  exports per-team wheel models to CARS/<team>/wheels/
+  python -I tools/season_pack.py cargeometry <USRDIR> <MODS/pack>  writes starter DATABASE/car_geometry.json (wheelbase/track)
   python -I tools/season_pack.py carlods <USRDIR> <MODS/pack>        adds the car model files a pack lacks (lod1/lod2)
   python -I tools/season_pack.py genlods <USRDIR> <MODS/pack> <team> makes a car's _lod1 / _lod2 / _damage model files from
                                                                      its edited close-up one (tools/car_lods.py)
@@ -120,6 +122,9 @@ template writes (folders named by the database ids: CARS/Honda, DRIVERS/jbutton,
   WHEELS/model/Wheels.obj, .glb     with --models: the tyres and rims every car uses (lod0-2, punctured rims not
                                     exported), using the WHEELS/ PNGs; build imports edited ones like the cars'
   WHEELS/model/Wheels_Garage.*      the garage / menu car's wheels (stream.wad wheels_fe.sg), edited separately
+  CARS/<team>/wheels/Wheels.{glb,obj}, Wheels_Garage.{glb,obj}  optional per-team wheels (teamwheels): when edited,
+                                    built to models/wheels/<team>/wheels.sg (+ companions) and
+                                    Models/Wheels/<Team>/Wheels_FE.sg, with entities.bin updated automatically
   STEERING/<team>/*.png             the steering wheel's textures (Generic: the far / low detail drivers' wheel)
   STEERING/<team>/model/*.obj, .glb with --models: the steering wheel (and McLaren / WilliamsFW18 the dash) model;
                                     its display mesh shows the live display through its UVs on the 256x256 layout
@@ -163,6 +168,8 @@ same name used as it is, i.e. upside down; any size, encoded in the original's f
                                                           (and the custom tyre makers' new sidewall textures, the
                                                           cars' own rims)
   WHEELS/model/<archive>.wad/models/wheels/...            edited wheel models
+  CARS/<team>/offline.wad/models/wheels/<team>/...        edited per-team race wheel model (+ companions)
+  CARS/<team>/stream.wad/Models/Wheels/<Team>/Wheels_FE.sg  edited per-team garage wheel model
   STEERING/<team>/offline.wad/Animations/Driver/...       steering wheels / dashes (edited textures or model)
   CARS/<team>/offline.wad/Models/<Model>/AttachPoints.sg  the driver's place in the car (driver_positions.json)
                                                           (PlayerNN/offline.wad/... in a helmet pack)
@@ -194,6 +201,7 @@ Season packs made before the specular maps were named get the roles and the _ref
 import concurrent.futures
 import configparser
 import contextlib
+import copy
 import functools
 import hashlib
 import json
@@ -212,6 +220,7 @@ import audio  # noqa: E402
 import build_cache  # noqa: E402
 import car_damage  # noqa: E402
 import car_lods  # noqa: E402
+import car_geometry  # noqa: E402
 import dynamics  # noqa: E402
 import entities  # noqa: E402
 import gtf  # noqa: E402
@@ -284,6 +293,19 @@ def figure_files(abbr):
 # exported
 WHEEL_MODELS = [('offline.wad', 'models/wheels/wheels.sg', 'WHEELS/model/Wheels', {'lod0', 'lod1', 'lod2'}),
                 ('stream.wad', 'models/wheels/wheels_fe.sg', 'WHEELS/model/Wheels_Garage', None)]
+# 2006 teams that load external wheel models (entities cars wheels_wad / frontend_wheels_model);
+# classics (including WilliamsFW06) embed their wheels inside CarParts.sg and have wheels_wad = None.
+WHEEL_TEAMS = tuple(t for t, m in TEAMS.items() if m.endswith('06') and t != 'WilliamsFW06')
+# Companion files EBOOT sub_0030D974 (0x30FE08..0x310220) opens beside <dir>/wheels.sg:
+WHEEL_COMPANIONS = (
+    'wheels.skel', 'wheels.sgskel',
+    'puncture_fl.anim', 'puncture_fr.anim', 'puncture_rl.anim', 'puncture_rr.anim',
+)
+# Per-team wheel slots under CARS/<team>/wheels/: (kind, src_archive, src_path, file_stem, only)
+TEAM_WHEEL_SLOTS = (
+    ('race', 'offline.wad', 'models/wheels/wheels.sg', 'Wheels', {'lod0', 'lod1', 'lod2'}),
+    ('garage', 'stream.wad', 'models/wheels/wheels_fe.sg', 'Wheels_Garage', None),
+)
 # wheel model texture names -> pack PNG stems (the models name the swapped textures by their source files)
 WHEEL_TEXTURE_ALIASES = {'wheels_tyrewall_bs_blur0': 'default_sidewall_bs_blur0',
                          'default_tyretred_dry_ca': 'default_tyretred_dry_blur0_ca',
@@ -664,6 +686,7 @@ def scan_model(job):
     sources = [(archive, path)]
     if path.endswith('/CarParts.sg'):
         sources += garage_models(game, path.split('/')[1])
+        parts.append(json.dumps(car_geometry.load_car_geometry(pack), sort_keys=True))
     parts += [game.stored(a, p) for a, p in sources]
     for rel in rels:
         with working_on(rel):
@@ -736,6 +759,14 @@ def import_model(job):
             reader = sg.import_gltf if rel.endswith('.glb') else sg.import_obj
             load = functools.partial(reader, base_dir=(pack / rel).parent)
             race, names = models.get((archive, path)) or game.get(archive, path), []
+            pivots = {}
+            if path.endswith('/CarParts.sg') and Path(rel).parts[0] == 'CARS':
+                team = Path(rel).parts[1]
+                config = car_geometry.load_car_geometry(pack).get(team)
+                if car_geometry.has_suspension_edit(config):
+                    pivots = car_geometry.team_suspension_pivots(game, team, path.split('/')[1], config)
+                    if pivots:
+                        race = car_geometry.set_sg_transform_positions(race, pivots)
             # a car file can be a simplified model (sg.simple_car_parts): a whole new car of its detail level
             lod = car_level(rel) if Path(rel).parts[0] == 'CARS' else None
             models[archive, path] = load(race, src, log=lambda m: log.append('  ' + m), changed=names,
@@ -745,7 +776,10 @@ def import_model(job):
             if path.endswith('/CarParts.sg') and lod0:
                 # the garage model has the same lod0 parts: the same edits, placed by the race model's transforms
                 for fe_archive, fe_path in garage_models(game, path.split('/')[1]):
-                    fe = load(models.get((fe_archive, fe_path)) or game.get(fe_archive, fe_path), src,
+                    base = models.get((fe_archive, fe_path)) or game.get(fe_archive, fe_path)
+                    if pivots:
+                        base = car_geometry.set_sg_transform_positions(base, pivots)
+                    fe = load(base, src,
                               log=lambda m: log.append(f'  {fe_path}: ' + m), ref=race, only=lod0,
                               remove_missing=True if remove else None)
                     if fe != game.get(fe_archive, fe_path):
@@ -1186,12 +1220,59 @@ def new_tyre_maker(pack, name, like='Bridgestone'):
     return made
 
 
+def team_wheel_wad_dir(team):
+    return f'models/wheels/{team.lower()}'
+
+
+def team_wheel_fe_path(team):
+    return f'Models/Wheels/{team}/Wheels_FE.sg'
+
+
 def wheel_texture_png(pack, t):
     """The pack PNG a wheel model texture shows (rims, sidewalls, treads from WHEELS/), else None."""
+    wdir = Path(pack) / 'WHEELS'
+    if not wdir.is_dir():
+        return None
     stem = tex_stem(t.path)
     stem = WHEEL_TEXTURE_ALIASES.get(stem, stem)
-    return next((p for p in (Path(pack) / 'WHEELS').rglob('*.png') if p.stem.lower() == stem
+    return next((p for p in wdir.rglob('*.png') if p.stem.lower() == stem
                  and 'model' not in p.parts), None)
+
+
+def team_wheel_texture_png(pack, ents, team, t):
+    """The pack PNG a per-team wheel model texture shows: prefers the team's own rim/sidewall PNG from WHEELS/
+    (via entities.json), falling back to wheel_texture_png."""
+    stem = tex_stem(t.path)
+    stem = WHEEL_TEXTURE_ALIASES.get(stem, stem)
+    car = car_of(ents, team) if ents else None
+    if car:
+        def _rel_png(p):
+            if not p:
+                return None
+            parts = p.replace('\\', '/').split('/')[3:]
+            return (Path(pack) / 'WHEELS' / '/'.join(parts)).with_suffix('.png') if parts else None
+        candidates = []
+        if 'alloy' in stem or 'rim' in stem:
+            colour = _rel_png(car.get('rim_colour_texture'))
+            normal = _rel_png(car.get('rim_normal_texture'))
+            if 'blur' in stem:
+                if '_n' in stem and normal:
+                    candidates.append(normal.with_name(normal.name.replace('_N.png', '_Blurred_N.png')))
+                elif colour:
+                    candidates.append(colour.with_name(colour.name.replace('_CA.png', '_Blurred_CA.png')))
+            elif stem.endswith('_n') and normal:
+                candidates.append(normal)
+            elif colour:
+                candidates.append(colour)
+        elif 'sidewall' in stem and car.get('tyre_sidewall_texture'):
+            sw = _rel_png(car.get('tyre_sidewall_texture') + '.x')
+            if sw:
+                suffix = stem[stem.rfind('_blur'):] if '_blur' in stem else '_blur0'
+                candidates.append(sw.with_name(sw.stem + suffix.replace('_blur', '_Blur') + '.png'))
+        for cand in candidates:
+            if cand.exists():
+                return cand
+    return wheel_texture_png(pack, t)
 
 
 def car_texture_png(livery, t):
@@ -1879,6 +1960,220 @@ def cmd_wheelmodels(usrdir, pack):
     (pack / 'template.json').write_text(json.dumps(manifest, indent=1), newline='\n')
 
 
+def cmd_cargeometry(usrdir, pack):
+    """Writes a starter DATABASE/car_geometry.json for all 2006 teams (refuses to overwrite an existing file)."""
+    _ = usrdir
+    pack = Path(pack)
+    tmpl_path = pack / 'template.json'
+    if not tmpl_path.exists():
+        raise SystemExit(f'{pack}: not a season pack (no template.json)')
+    manifest = json.loads(tmpl_path.read_text(encoding='utf-8'))
+    if 'teams' not in manifest:
+        raise SystemExit(f'{pack}: not a season pack')
+    out = pack / car_geometry.CAR_GEOMETRY_JSON
+    if out.exists():
+        raise SystemExit(f'{out} already exists; edit it directly (or delete it to regenerate defaults)')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(car_geometry.starter_json(WHEEL_TEAMS), indent=1), encoding='utf-8', newline='\n')
+    print(f'{out}: starter car geometry written for {len(WHEEL_TEAMS)} teams')
+
+
+def build_car_geometry(game, pack, outputs, selected):
+    """Applies DATABASE/car_geometry.json shifts and custom front suspension kinematics to
+    AttachPoints.sg, CarParts.skel/.sgskel, Suspension*.anim, and <Model>_fe.sg (composing on
+    top of outputs already produced for AttachPoints.sg and *_fe.sg).
+    Returns {team: entry} for all teams with active geometry, suspension, or inertia overrides."""
+    geom = car_geometry.load_car_geometry(pack)
+    active = {}
+    for team, entry in geom.items():
+        if team not in WHEEL_TEAMS or not car_geometry.has_geom_edit(entry):
+            continue
+        active[team] = entry
+        spatial = car_geometry.has_spatial_edit(entry)
+        has_susp = car_geometry.has_suspension_edit(entry)
+        if not (spatial or has_susp):
+            continue
+        if not (selected(f'CARS/{team}') or selected(car_geometry.CAR_GEOMETRY_JSON) or selected('DATABASE')):
+            continue
+        model = TEAMS[team]
+        dx_f, dz_f, dx_r, dz_r = car_geometry.team_deltas(entry)
+        shift_rear = bool(entry.get('shift_rear_aero', False))
+        susp_cfg = entry.get('suspension') if has_susp else None
+        pivots = {}
+        # 1. AttachPoints.sg (only when wheelbase/track shifted; compose on top of driver_positions output)
+        if spatial:
+            ap = attach_points(game, model)
+            if ap:
+                ap_rel = f'CARS/{team}/{ap[0]}/{ap[1]}'
+                ap_base = outputs.get(ap_rel) or game.get(*ap)
+                outputs[ap_rel] = car_geometry.patch_attach_points(ap_base, dx_f, dz_f, dx_r, dz_r, shift_rear)
+        # 2. Suspension{FL,FR,RL,RR}.anim (compute FL/FR pivot overrides for skel/sgskel/_fe.sg)
+        for tag, side, dx, dz in (
+            ('FL', 'fl', dx_f, dz_f),
+            ('FR', 'fr', -dx_f, dz_f),
+            ('RL', 'rl', dx_r, dz_r),
+            ('RR', 'rr', -dx_r, dz_r),
+        ):
+            wpath = f'Models/{model}/Suspension{tag}.anim'
+            raw = game.get('offline.wad', wpath)
+            if raw is None:
+                continue
+            if side in ('fl', 'fr') and susp_cfg:
+                anim_bytes, pv = car_geometry.patch_suspension_anim(raw, side, dx, dz, susp_cfg=susp_cfg)
+                pivots.update(pv)
+                outputs[f'CARS/{team}/offline.wad/{wpath}'] = anim_bytes
+            elif spatial:
+                outputs[f'CARS/{team}/offline.wad/{wpath}'] = car_geometry.patch_suspension_anim(raw, side, dx, dz)
+        # 3. CarParts.skel & CarParts.sgskel (apply shift first, then absolute suspension pivots if any)
+        if spatial or pivots:
+            for ext, shift_fn, set_fn in (
+                ('.skel', car_geometry.patch_skel, car_geometry.set_skel_positions),
+                ('.sgskel', car_geometry.patch_sgskel, car_geometry.set_sg_transform_positions),
+            ):
+                wpath = f'Models/{model}/CarParts{ext}'
+                raw = game.get('offline.wad', wpath)
+                if raw is not None:
+                    buf = shift_fn(raw, dx_f, dz_f, dx_r, dz_r, shift_rear) if spatial else raw
+                    if pivots:
+                        buf = set_fn(buf, pivots)
+                    outputs[f'CARS/{team}/offline.wad/{wpath}'] = buf
+        # 4. Garage model <Model>_fe.sg (compose on top of livery/mesh output if present)
+        if spatial or pivots:
+            for fe_arch, fe_path in garage_models(game, model):
+                fe_rel = f'CARS/{team}/{fe_arch}/{fe_path}'
+                fe_base = outputs.get(fe_rel) or game.get(fe_arch, fe_path)
+                if fe_base is not None:
+                    buf = car_geometry.patch_garage_model(fe_base, dx_f, dz_f, dx_r, dz_r, shift_rear) if spatial else fe_base
+                    if pivots:
+                        buf = car_geometry.set_sg_transform_positions(buf, pivots)
+                    outputs[fe_rel] = buf
+        wb_cm = float(entry.get('front_z_cm', 0.0) or 0.0) - float(entry.get('rear_z_cm', 0.0) or 0.0)
+        parts_msg = []
+        if spatial:
+            parts_msg.append(f'wheelbase {wb_cm:+g} cm, F-track {float(entry.get("front_track_cm", 0.0) or 0.0):+g} cm, '
+                             f'R-track {float(entry.get("rear_track_cm", 0.0) or 0.0):+g} cm')
+        if shift_rear:
+            parts_msg.append('rear aero shifted')
+        if pivots:
+            parts_msg.append(f'{len(pivots)} custom suspension pivot(s)')
+        elif has_susp:
+            parts_msg.append('suspension travel updated')
+        print(f'{team}: car geometry (' + ', '.join(parts_msg) + ')')
+    return active
+
+
+def cmd_teamwheels(usrdir, pack, target='all'):
+    """Exports per-team wheel models (Wheels.{obj,glb}, Wheels_Garage.{obj,glb}) into CARS/<team>/wheels/."""
+    game = Game(usrdir)
+    pack = Path(pack)
+    tmpl_path = pack / 'template.json'
+    manifest = json.loads(tmpl_path.read_text(encoding='utf-8'))
+    if 'teams' not in manifest:
+        raise SystemExit(f'{pack}: not a season pack')
+    by_lower = {t.lower(): t for t in WHEEL_TEAMS}
+    if target.lower() == 'all':
+        teams = list(WHEEL_TEAMS)
+    else:
+        teams = []
+        for tok in target.split(','):
+            key = tok.strip().lower()
+            if not key:
+                continue
+            if key not in by_lower:
+                raise SystemExit(
+                    f'{tok.strip()}: not a 2006 team with external wheels '
+                    f'(valid: {", ".join(WHEEL_TEAMS)}, or all)'
+                )
+            if by_lower[key] not in teams:
+                teams.append(by_lower[key])
+        if not teams:
+            raise SystemExit(f'no valid teams specified (valid: {", ".join(WHEEL_TEAMS)}, or all)')
+    db = pack / 'DATABASE' / 'entities.json'
+    ents = read_entities(db) if db.exists() else entities.export(entities.parse(game.get('offline.wad', 'entities.bin')))
+    tracked = manifest.setdefault('team_wheels', {})
+    edited = []
+    for team in teams:
+        for _, _, _, stem, _ in TEAM_WHEEL_SLOTS:
+            for ext in ('.obj', '.glb'):
+                rel = f'CARS/{team}/wheels/{stem}{ext}'
+                p = pack / rel
+                if p.exists() and rel in tracked and sha1(p) != tracked[rel]['sha1']:
+                    edited.append(rel)
+    if edited:
+        raise SystemExit(f'{pack}: {", ".join(edited)} edited already: not exported again '
+                         f'(move the files away to export the originals)')
+    for team in teams:
+        tex_fn = functools.partial(team_wheel_texture_png, pack, ents, team)
+        for kind, archive, path, stem, only in TEAM_WHEEL_SLOTS:
+            scene = game.scene(archive, path)
+            if scene is None:
+                continue
+            base = pack / f'CARS/{team}/wheels/{stem}'
+            base.parent.mkdir(parents=True, exist_ok=True)
+            sg.cmd_obj(scene, base.with_suffix('.obj'), only)
+            sg.cmd_gltf(scene, base.with_suffix('.glb'), only, texture_file=tex_fn)
+            for ext in ('.obj', '.glb'):
+                rel = f'CARS/{team}/wheels/{stem}{ext}'
+                tracked[rel] = {'sha1': sha1(pack / rel), 'kind': kind, 'team': team}
+                print(f'{pack / rel}: written')
+    tmpl_path.write_text(json.dumps(manifest, indent=1), newline='\n')
+
+
+def build_team_wheels(game, pack, manifest, outputs, selected, remove):
+    """Builds edited per-team wheel models from CARS/<team>/wheels/ into CARS/<team>/offline.wad/... and
+    CARS/<team>/stream.wad/..., returning {team: {'race': bool, 'garage': bool}} of active overrides."""
+    tracked = manifest.get('team_wheels', {})
+    active = {}
+    for team in WHEEL_TEAMS:
+        flags = {'race': False, 'garage': False}
+        wdir_rel = f'CARS/{team}/wheels'
+        for kind, src_archive, src_path, stem, only in TEAM_WHEEL_SLOTS:
+            if kind == 'race':
+                out_sg = f'CARS/{team}/offline.wad/{team_wheel_wad_dir(team)}/wheels.sg'
+            else:
+                out_sg = f'CARS/{team}/stream.wad/{team_wheel_fe_path(team)}'
+            if not selected(wdir_rel):
+                flags[kind] = (pack / out_sg).exists()
+                continue
+            chosen = None
+            for ext in ('.glb', '.obj'):
+                rel = f'{wdir_rel}/{stem}{ext}'
+                p = pack / rel
+                if not p.exists():
+                    continue
+                info = tracked.get(rel)
+                if info is None or sha1(p) != info.get('sha1'):
+                    chosen = (rel, p, info is None)
+                    break
+            if chosen is None:
+                continue
+            rel, p, untracked = chosen
+            print(f'{rel}: ' + ('not in template.json (team_wheels): imported' if untracked else 'changed'))
+            base = game.get(src_archive, src_path)
+            if rel.endswith('.glb'):
+                src_bytes = p.read_bytes()
+                load = lambda data, **kw: sg.import_gltf(data, src_bytes, base_dir=p.parent, **kw)  # noqa: E731
+            else:
+                src_text = p.read_text(encoding='utf-8', errors='replace')
+                for png, w, h, level in sg.missing_specular_maps(src_text, p.parent):
+                    gtf.write_png(png, w, h, bytes((level, level, level, 255)) * (w * h))
+                    print(f'  {png.relative_to(pack).as_posix()}: made (flat specular map of {png.stem[:-2]}, paint it)')
+                load = lambda data, **kw: sg.import_obj(data, src_text, base_dir=p.parent, **kw)  # noqa: E731
+            scope = (set(only) if only else True) if remove else None
+            built_sg = load(base, log=lambda m: print('  ' + m), remove_missing=scope, simple=None)
+            outputs[out_sg] = built_sg
+            if kind == 'race':
+                dst_dir = team_wheel_wad_dir(team)
+                for fn in WHEEL_COMPANIONS:
+                    comp = game.get('offline.wad', f'models/wheels/{fn}')
+                    if comp is not None:
+                        outputs[f'CARS/{team}/offline.wad/{dst_dir}/{fn}'] = comp
+            flags[kind] = True
+        if flags['race'] or flags['garage']:
+            active[team] = flags
+    return active
+
+
 SHARE_README = '''{name}: an F1 CE season pack.
 
 Install: put the "{name}" folder into the MODS folder next to the launcher (MODS/{name}/), then choose it in the
@@ -2444,15 +2739,32 @@ def cmd_build(usrdir, pack, only=None):
     if selected('PATCHES'):
         build_garage(game, pack, manifest, outputs)
     build_driver_positions(game, pack, outputs, selected)
+    active_geom = build_car_geometry(game, pack, outputs, selected)
+    any_geom = bool(active_geom)
+    had_geom = any(r.endswith(('.skel', '.sgskel', 'SuspensionFL.anim', 'SuspensionRL.anim')) and r.startswith('CARS/')
+                   for r in manifest.get('built', []))
+    active_team_wheels = build_team_wheels(game, pack, manifest, outputs, selected, remove)
+    any_team_wheels = any(v['race'] or v['garage'] for v in active_team_wheels.values())
+    had_team_wheels = any('/models/wheels/' in r.lower() and r.startswith('CARS/')
+                          for r in manifest.get('built', []))
     stray = track_merge.find_stray_entities_bins(pack)
     if stray:
         print(f'WARNING: stray entities.bin outside DATABASE/ ({", ".join(stray)}) — '
               f'remove it or import the track via the Tracks tab so DATABASE/offline.wad/entities.bin is not overridden')
     db = pack / 'DATABASE' / 'entities.json'
     database = selected('DATABASE/entities.json')
-    if database and db.exists() and sha1(db) != manifest.get('database'):
+    if (database and db.exists() and sha1(db) != manifest.get('database')) or any_team_wheels or had_team_wheels:
         ents = entities.parse(game.get('offline.wad', 'entities.bin'))
-        edits, original = read_entities(db), entities.export(ents)
+        original = entities.export(ents)
+        edits = read_entities(db) if db.exists() else copy.deepcopy(original)
+        for team, flags in active_team_wheels.items():
+            car = car_of(edits, team)
+            if car is None:
+                continue
+            if flags['race']:
+                car['wheels_wad'] = f'{team_wheel_wad_dir(team)}/wheels.wad'
+            if flags['garage']:
+                car['frontend_wheels_model'] = team_wheel_fe_path(team)
         n = entities.apply(ents, edits) + entities.arrange(ents, edits, original)
         built_bin = entities.build(ents)
         # Apply bit-exact float32 / raw_words for any managed custom tracks so minimap coords stay bit-exact
@@ -2463,21 +2775,37 @@ def cmd_build(usrdir, pack, only=None):
                 n = max(n, 1)
         if n:
             outputs['DATABASE/offline.wad/entities.bin'] = built_bin
-            print(f'DATABASE/entities.json: {n} change(s)')
-            build_driver_figures(game, edits, outputs, cache)
+            print(f'DATABASE/entities.json: {n} change(s)' +
+                  (f' (per-team wheels: {", ".join(sorted(active_team_wheels))})' if active_team_wheels else ''))
+            if database and db.exists():
+                build_driver_figures(game, edits, outputs, cache)
     db = pack / 'DATABASE' / 'dynamics.json'
-    if database and db.exists() and sha1(db) != manifest.get('dynamics'):
+    if (database and db.exists() and sha1(db) != manifest.get('dynamics')) or any_geom or had_geom:
         dyn = dynamics.parse(game.get('offline.wad', 'dynamics.bin'))
-        n = dynamics.apply(dyn, json.loads(db.read_text(encoding='utf-8')))
+        n = dynamics.apply(dyn, json.loads(db.read_text(encoding='utf-8'))) if db.exists() else 0
+        if any_geom:
+            n += car_geometry.apply_dynamics_geometry(dyn, active_geom)
         if n:
             outputs['DATABASE/offline.wad/dynamics.bin'] = dynamics.build(dyn)
-            print(f'DATABASE/dynamics.json: {n} change(s)')
+            print(f'DATABASE/dynamics.json: {n} change(s)' +
+                  (f' (car geometry: {", ".join(sorted(active_geom))})' if active_geom else ''))
     db = pack / 'DATABASE' / 'entities.json'
     if database and db.exists():
         write_grid(pack, read_entities(db))
         write_engines(pack)
+    team_wheel_cleanup = had_team_wheels and not any_team_wheels
+    geom_cleanup = had_geom and not any_geom
+    geom_sel = selected(car_geometry.CAR_GEOMETRY_JSON) or selected('DATABASE')
     for rel in manifest.get('built', []):
-        if (selected(rel) or rel == sheet_out) and rel not in outputs and (pack / rel).exists():
+        parts = rel.split('/')
+        tw_selected = (len(parts) >= 3 and parts[0] == 'CARS' and '/models/wheels/' in rel.lower()
+                       and selected(f'CARS/{parts[1]}/wheels'))
+        gm_selected = (geom_sel and rel.startswith('CARS/') and
+                       rel.endswith(('.skel', '.sgskel', 'SuspensionFL.anim', 'SuspensionFR.anim',
+                                     'SuspensionRL.anim', 'SuspensionRR.anim')))
+        ent_cleanup = team_wheel_cleanup and rel == 'DATABASE/offline.wad/entities.bin'
+        dyn_cleanup = geom_cleanup and rel == 'DATABASE/offline.wad/dynamics.bin'
+        if (selected(rel) or rel == sheet_out or tw_selected or gm_selected or ent_cleanup or dyn_cleanup) and rel not in outputs and (pack / rel).exists():
             (pack / rel).unlink()
             print(f'{rel}: removed (back to the original)')
     for rel, data in outputs.items():
@@ -2585,6 +2913,10 @@ def main(argv):
         return cmd_build(argv[1], argv[2], only)
     elif argv[0] == 'wheelmodels':
         cmd_wheelmodels(argv[1], argv[2])
+    elif argv[0] == 'teamwheels':
+        cmd_teamwheels(argv[1], argv[2], argv[3] if len(argv) > 3 else 'all')
+    elif argv[0] == 'cargeometry':
+        cmd_cargeometry(argv[1], argv[2])
     elif argv[0] == 'carlods':
         cmd_carlods(argv[1], argv[2])
     elif argv[0] == 'genlods' and len(argv) > 3:
