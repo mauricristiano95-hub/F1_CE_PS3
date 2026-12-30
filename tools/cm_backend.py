@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import audio  # noqa: E402
 import gtf  # noqa: E402
 import season_pack  # noqa: E402
+import team_grid  # noqa: E402
 import track_merge  # noqa: E402
 from season_pack import entities  # noqa: E402
 
@@ -263,6 +264,8 @@ def cmd_open(a):
     if dyn and season_pack.dynamics.migrate(dyn):
         log.append('DATABASE/dynamics.json: older field names updated (saved with the next Save)')
     original = original_of(usr)
+    if (pack / 'DATABASE/grid_base.bin').is_file():
+        original = entities.export(entities.parse((pack / 'DATABASE/grid_base.bin').read_bytes()))
     if original:
         race_teams, race_drivers = entities.race_ids(original)
     else:       # the 2006 cars (models <Team>06) and the drivers in their seats
@@ -304,7 +307,14 @@ def cmd_open(a):
                       for x in line.split('#')[0].split())
     orig_rows = {s: {r['id']: r for r in (original or {}).get(s, [])} for s in ('drivers', 'teams')}
     # the driver's place in each car: the pack's values over the game's (older packs have no file)
-    game_pos = game_driver_positions(usr)
+    game_pos = dict(game_driver_positions(usr))
+    aliases = manifest.get('grid_aliases') or {}
+    for t in race_teams:
+        if t not in game_pos:
+            amap = aliases.get(f'CARS/{t}') or {}
+            donor = next((old for old in amap if old in game_pos), None)
+            if donor:
+                game_pos[t] = dict(game_pos[donor])
     pos = load_json(pack / season_pack.DRIVER_POSITIONS) or {}
     driver_positions = {t: {k: pos.get(t, {}).get(k, p[k]) for k in season_pack.DRIVER_POSITION_KEYS}
                         for t, p in game_pos.items()}
@@ -316,20 +326,22 @@ def cmd_open(a):
         'ents': ents, 'dyn': dyn, 'roles': roles, 'files': files, 'figures': figures,
         'has_template': bool(manifest), 'specular_maps': 'specular_maps' in manifest,
         'race_teams': race_teams, 'race_drivers': race_drivers, 'lineup': lineup, 'points': points,
-        'known_teams': list(season_pack.TEAMS),
+        'known_teams': list(dict.fromkeys([*season_pack.TEAMS, *race_teams])),
         'classic_models': [t for t, m in season_pack.TEAMS.items() if not m.endswith('06')],
         'orig_drivers': {i: f'{d.get("first_name") or ""} {d.get("last_name") or ""}'.strip()
                          for i, d in orig_rows['drivers'].items()},
         'orig_teams': {i: {'driver1': t.get('driver1'), 'driver2': t.get('driver2')}
                        for i, t in orig_rows['teams'].items()},
-        'steering_teams': [t for t in season_pack.STEERING_MODELS if (pack / 'STEERING' / t).is_dir()],
-        'crew_teams': [t for t in list(season_pack.TEAMS)[:11] + ['Shared'] if (pack / 'CREW' / t).is_dir()],
+        'steering_teams': [t for t in dict.fromkeys([*season_pack.STEERING_MODELS, *race_teams]) if (pack / 'STEERING' / t).is_dir()],
+        'crew_teams': [t for t in race_teams + ['Shared'] if (pack / 'CREW' / t).is_dir()],
         'points_header': season_pack.POINTS_TXT.rsplit('\n', 2)[0],
         'driver_positions': driver_positions, 'driver_positions_game': game_pos,
         'engines': audio.engine_choices(load_json(pack / audio.ENGINES_JSON)),
         'engine_own': {t: audio.engine_sets(t) for t in audio.TEAM_SOUNDS},
         'tracks_meta': track_merge.load_tracks_state(pack).get('tracks') or {}, 'stray_entities': stray_entities,
         'stock_tracks': (original or {}).get('tracks') or [],
+        'restorable_teams': team_grid.restorable_teams(pack, usr),
+        'donor_teams': list(team_grid.STOCK_TEAMS),
         'log': log,
     }
 
@@ -594,10 +606,56 @@ def cmd_track_revert(a):
     return res
 
 
+def cmd_team_remove(a):
+    usr = usrdir(a.get('game'))
+    if not usr:
+        raise ValueError('removing a team needs the game folder')
+    res = team_grid.remove_team(Path(a['pack']), a['team'], usr)
+    print(f"removed team {res['name']} ({res['team']}) and drivers {', '.join(res['drivers'])} "
+          f"-> {res['team_count']} teams / {res['driver_count']} cars")
+    return res
+
+
+def cmd_team_restore(a):
+    usr = usrdir(a.get('game'))
+    if not usr:
+        raise ValueError('restoring a team needs the game folder')
+    res = team_grid.restore_team(Path(a['pack']), a['team'], usr)
+    print(f"restored team {res['name']} ({res['team']}) and drivers {', '.join(res['drivers'])} "
+          f"-> {res['team_count']} teams / {res['driver_count']} cars")
+    return res
+
+
+def cmd_team_add(a):
+    usr = usrdir(a.get('game'))
+    if not usr:
+        raise ValueError('adding a team needs the game folder')
+    res = team_grid.add_custom_team(
+        Path(a['pack']),
+        usr,
+        team_id=a.get('team_id', ''),
+        team_name=a.get('team_name', ''),
+        full_name=a.get('full_name', ''),
+        donor_id=a.get('donor_id', 'Midland'),
+        d1_id=a.get('d1_id', ''),
+        d1_first=a.get('d1_first', ''),
+        d1_last=a.get('d1_last', ''),
+        d1_abbr=a.get('d1_abbr', ''),
+        d2_id=a.get('d2_id', ''),
+        d2_first=a.get('d2_first', ''),
+        d2_last=a.get('d2_last', ''),
+        d2_abbr=a.get('d2_abbr', ''),
+    )
+    print(f"added custom team {res['name']} ({res['team']}) with drivers {', '.join(res['drivers'])} "
+          f"-> {res['team_count']} teams / {res['driver_count']} cars")
+    return res
+
+
 COMMANDS = {'open': cmd_open, 'rims': cmd_rims, 'own_rims': cmd_own_rims, 'new_maker': cmd_new_maker, 'backdrop': cmd_backdrop,
             'helmet_model': cmd_helmet_model, 'driver_model': cmd_driver_model, 'commentary': cmd_commentary,
             'clip_play': cmd_clip_play, 'engine_play': cmd_engine_play, 'engine_decode': cmd_engine_decode, 'music': cmd_music, 'play': cmd_play, 'stop': cmd_stop,
             'track_import': cmd_track_import, 'track_revert': cmd_track_revert,
+            'team_remove': cmd_team_remove, 'team_restore': cmd_team_restore, 'team_add': cmd_team_add,
             'ping': lambda a: 'pong'}
 
 

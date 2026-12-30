@@ -42,6 +42,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "extra_cars.h"
 #include "kernel.h"
 #include "hle_career_suspend.h"
 
@@ -506,11 +507,11 @@ bool is_human_car(u32 track_logic, u32 car, const std::unordered_set<u32>& human
     if (humans.count(car)) return true;
     // 0xCB280's own human-car flag: bit 1 of car + 0x64
     if (mem::readable(car + 0x64, 4) && (ld32(car + 0x64) & 2u) != 0) return true;
-    // TrackLogic + 0x1A5C: per-car controller table indexed by car + 0x6C (0 = human, 1 = AI; hle_handling.cpp)
+    // TrackLogic + kTrackLogicCtrlOff: per-car controller table indexed by car + 0x6C (0 = human, 1 = AI; hle_handling.cpp)
     if (mem::readable(car + 0x6C, 4)) {
         const u32 slot = ld32(car + 0x6C);
-        if (slot < 22 && mem::readable(track_logic + 0x1A5C + 4 * slot, 4) &&
-            ld32(track_logic + 0x1A5C + 4 * slot) == 0)
+        if (slot < kMaxGridCars && mem::readable(track_logic + kTrackLogicCtrlOff + 4 * slot, 4) &&
+            ld32(track_logic + kTrackLogicCtrlOff + 4 * slot) == 0)
             return true;
     }
     return false;
@@ -536,7 +537,8 @@ void apply_car_strategy(PPUContext& c, u32 car_entity, const Strat4& s) {
 }
 
 void diversify_pit_strategies(PPUContext& c, u32 track_logic) {
-    if (!mem::readable(track_logic + 0x7C8, 0x2C) || !mem::readable(track_logic + 0x1AC8, 11 * 12)) return;
+    const u32 n_teams = extra_cars_teams();
+    if (!mem::readable(track_logic + 0x7C8, 0x2C) || !mem::readable(track_logic + kTrackLogicTeamsOff, n_teams * 12)) return;
     if (!mem::readable(0x101108A4, 4)) return;
     const u32 settings = ld32(0x101108A4);
     if (!settings || !mem::readable(settings + 0xDC, 4)) return;
@@ -551,11 +553,11 @@ void diversify_pit_strategies(PPUContext& c, u32 track_logic) {
     if (total_laps < 18) return;
 
     const auto humans = collect_human_entities();
-    const u32 teams_base = track_logic + 0x1AC8;
+    const u32 teams_base = track_logic + kTrackLogicTeamsOff;
 
     // Check if pit stops are actually active (fuel/tyre wear off leaves numStops == 0 on AI cars)
     bool any_stops = false;
-    for (int t = 0; t < 11; t++) {
+    for (u32 t = 0; t < n_teams; t++) {
         for (int s = 0; s < 2; s++) {
             const u32 car = ld32(teams_base + (u32)(t * 12 + s * 4));
             if (car && !is_human_car(track_logic, car, humans) && mem::readable(car + 0x9F, 1) && ld8(car + 0x9F) > 0) {
@@ -603,7 +605,7 @@ void diversify_pit_strategies(PPUContext& c, u32 track_logic) {
     };
 
     int counts[4] = {0, 0, 0, 0};
-    for (int t = 0; t < 11; t++) {
+    for (u32 t = 0; t < n_teams; t++) {
         const u32 car1 = ld32(teams_base + (u32)(t * 12 + 0));
         const u32 car2 = ld32(teams_base + (u32)(t * 12 + 4));
         const bool hum1 = is_human_car(track_logic, car1, humans);
@@ -947,12 +949,13 @@ bool ai_pit_strategies_hook(PPUContext& c) {
     const bool revisit_2006 = hle_2006_tyres_enabled();
     const bool revisit_2007 = hle_tyre_rule_enabled();
     if ((revisit_2006 || revisit_2007) && sub_0010D3E8 && track_logic &&
-        mem::readable(track_logic + 0x1AC8, 11 * 12) && (ld64(track_logic + 2056) & (1ull << 61))) {
+        mem::readable(track_logic + kTrackLogicTeamsOff, extra_cars_teams() * 12) && (ld64(track_logic + 2056) & (1ull << 61))) {
         const auto humans = collect_human_entities();
+        const u32 n_teams = extra_cars_teams();
         unsigned hard = 0, soft = 0;
-        for (unsigned team = 0; team < 11; ++team) {
+        for (unsigned team = 0; team < n_teams; ++team) {
             for (unsigned seat = 0; seat < 2; ++seat) {
-                const u32 car = ld32(track_logic + 0x1AC8 + team * 12 + seat * 4);
+                const u32 car = ld32(track_logic + kTrackLogicTeamsOff + team * 12 + seat * 4);
                 if (!car || !mem::readable(car, 0xA0) || (!tv_race && is_human_car(track_logic, car, humans))) continue;
                 const u32 phys = ld32(car + 28);
                 if (!phys || !mem::readable(phys + 2489, 2) || ld8(phys + 2489) != 0) continue;
@@ -961,7 +964,7 @@ bool ai_pit_strategies_hook(PPUContext& c) {
                 if (revisit_2007) {
                     if (stops == 0) continue;
                     const u32 slot = ld32(car + 0x6C);
-                    if (slot >= 22) continue;
+                    if (slot >= kMaxGridCars) continue;
                     compound = hle_tyre_rule_grid_compound(track_logic, slot, stops);
                 } else {
                     compound = stops >= 2 ? 1u : 0u;
@@ -1053,13 +1056,13 @@ float sprint_wear_rate(float rate, bool mild_dry = false) {
     return 1.0f + (rate - 1.0f) * (distance / 0.45f);
 }
 
-float g_ai_soft_pace[22] = {
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+float g_ai_soft_pace[kMaxGridCars] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 };
 
 constexpr float kPaceEps = 0.0005f;
 constexpr u32 kTrackLogicPtr = 0x100DB3B8u;
-constexpr u32 kTrackLogicCarsOff = 0x1AC8u;
+constexpr u32 kTrackLogicCarsOff = kTrackLogicTeamsOff;
 constexpr u32 kPhysFuelCurOff = 2408u;
 constexpr u32 kPhysFuelCapOff = 4220u;
 
@@ -1141,10 +1144,11 @@ bool is_race_session_live() {
 // Reads directly from the car's live physics memory (phys + 2408 / 4220) so replay rewinds
 // remain 100% deterministic from frame 0 with no stale global cache.
 float ai_live_fuel_mult(u32 slot, float fuel_drop) {
-    if (slot >= 22 || fuel_drop <= kPaceEps || !mem::readable(kTrackLogicPtr, 4)) return 1.0f;
+    if (slot >= kMaxGridCars || fuel_drop <= kPaceEps || !mem::readable(kTrackLogicPtr, 4)) return 1.0f;
     const u32 tl = ld32(kTrackLogicPtr);
-    if (!tl || !mem::readable(tl + kTrackLogicCarsOff, 11 * 12)) return 1.0f;
-    for (u32 team = 0; team < 11; ++team) {
+    const u32 n_teams = extra_cars_teams();
+    if (!tl || !mem::readable(tl + kTrackLogicCarsOff, n_teams * 12)) return 1.0f;
+    for (u32 team = 0; team < n_teams; ++team) {
         for (u32 seat = 0; seat < 2; ++seat) {
             const u32 car = ld32(tl + kTrackLogicCarsOff + team * 12 + seat * 4);
             if (!car || !mem::readable(car + 0x6C, 4)) continue;
@@ -1488,7 +1492,7 @@ bool ai_wet_speed_hook(PPUContext& c) {
     }
 
     float soft_mult = 1.0f;
-    if (rule_on && wetness < 0.20f && slot < 22) {
+    if (rule_on && wetness < 0.20f && slot < kMaxGridCars) {
         soft_mult = g_ai_soft_pace[slot];
     }
     const bool do_soft = std::fabs(soft_mult - 1.0f) > kPaceEps;
@@ -1497,7 +1501,7 @@ bool ai_wet_speed_hook(PPUContext& c) {
     if (has_session_pace) {
         const bool is_race = is_race_session_live();
         if (is_race) {
-            extra_mult = race_scale * ((slot < 22 && fuel_drop > kPaceEps) ? ai_live_fuel_mult(slot, fuel_drop) : 1.0f);
+            extra_mult = race_scale * ((slot < kMaxGridCars && fuel_drop > kPaceEps) ? ai_live_fuel_mult(slot, fuel_drop) : 1.0f);
         } else {
             extra_mult = quali_scale;
         }
@@ -1726,7 +1730,7 @@ bool tyre_wear_hook(PPUContext& c) {
         const u32 ent = ld32(car + 4444);
         if (ent && mem::readable(ent + 0x6C, 4)) {
             const u32 slot = ld32(ent + 0x6C);
-            if (slot < 22) {
+            if (slot < kMaxGridCars) {
                 // Native 0x10D40C/0x10D51C use the fitted type and dry compound, even with stock wear.
                 if (ld8(car + 2489) == 0 && ld8(car + 2490) == 1) {
                     const float thr = wear_active ? new_thr : 0.20f;
@@ -1825,9 +1829,9 @@ bool ai_pit_stop_hook(PPUContext& c) {
     // Never touch the human player's car
     if (ld32(car + 0x64) & 2u) return false;
     const u32 tl = mem::readable(0x100DB3B8, 4) ? ld32(0x100DB3B8) : 0;
-    if (tl && mem::readable(tl + 0x1A5C, 88)) {
+    if (tl && mem::readable(tl + kTrackLogicCtrlOff, kMaxGridCars * 4)) {
         const u32 slot = ld32(car + 0x6C);
-        if (slot < 22 && ld32(tl + 0x1A5C + 4 * slot) == 0) return false;
+        if (slot < kMaxGridCars && ld32(tl + kTrackLogicCtrlOff + 4 * slot) == 0) return false;
     }
 
     // Only adjust once the AI car has actually stopped in the pit box (car + 132 > 0)

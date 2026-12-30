@@ -12,23 +12,25 @@
 #include <string>
 #include <vector>
 
+#include "extra_cars.h"
 #include "kernel.h"
 #include "mods.h"
 
 namespace {
 constexpr u32 TEAMS = 0x1011087C, DRIVERS = 0x1011088C;   // vectors of record pointers: +4 begin, +8 end
-constexpr u32 RACE_TEAMS = 11, RACE_DRIVERS = 22;
+constexpr u32 STOCK_TEAMS = 11, STOCK_DRIVERS = 22;
+constexpr u32 MAX_DRIVERS = 26;
 
 // the 2006 teams and drivers in the order of their sounds
-const char* const TEAM_IDS[RACE_TEAMS] = {"Renault", "McLaren", "Ferrari", "Toyota", "Williams", "Honda", "RedBull",
-                                          "BMW", "Midland", "ToroRosso", "SuperAguri"};
-const char* const DRIVER_IDS[RACE_DRIVERS] = {
+const char* const TEAM_IDS[STOCK_TEAMS] = {"Renault", "McLaren", "Ferrari", "Toyota", "Williams", "Honda", "RedBull",
+                                           "BMW", "Midland", "ToroRosso", "SuperAguri"};
+const char* const DRIVER_IDS[STOCK_DRIVERS] = {
     "falonso", "gfisichella", "kraikkonen", "jmontoya", "mschumacher", "fmassa", "jtrulli", "rschumacher",
     "mwebber", "nrosberg", "jbutton", "rbarrichello", "dcoulthard", "cklien", "nheidfeld", "jvilleneuve",
     "calbers", "tmonteiro", "vliuzzi", "sspeed", "tsato", "yide"};
 
 struct Sounds {
-    std::array<u32, RACE_DRIVERS> driver, team;   // by order
+    std::array<u32, MAX_DRIVERS> driver, team;   // by order
 };
 
 u32 find(const char* const* ids, u32 count, u32 hash, u32 fallback) {
@@ -45,26 +47,28 @@ u32 seat(u32 team, u32 field) {
 
 Sounds make_sounds() {
     Sounds s;
-    for (u32 n = 0; n < RACE_DRIVERS; n++) s.driver[n] = n, s.team[n] = n / 2;
+    for (u32 n = 0; n < MAX_DRIVERS; n++) s.driver[n] = n < STOCK_DRIVERS ? n : 0, s.team[n] = std::min(n / 2, STOCK_TEAMS - 1);
+    const u32 n_teams = extra_cars_teams();
+    const u32 n_drivers = extra_cars_count();
     const u32 drivers = ld32(DRIVERS + 4), teams = ld32(TEAMS + 4);
-    if (!drivers || !teams || (ld32(DRIVERS + 8) - drivers) / 4 < RACE_DRIVERS ||
-        (ld32(TEAMS + 8) - teams) / 4 < RACE_TEAMS)
+    if (!drivers || !teams || (ld32(DRIVERS + 8) - drivers) / 4 < n_drivers ||
+        (ld32(TEAMS + 8) - teams) / 4 < n_teams)
         return s;
     bool moved = false;
-    for (u32 n = 0; n < RACE_DRIVERS; n++) {
+    for (u32 n = 0; n < n_drivers && n < MAX_DRIVERS; n++) {
         const u32 rec = ld32(drivers + 4 * n), id = ld32(rec + 0xD8), order = ld32(rec + 0x14C);
-        if (order >= RACE_DRIVERS) continue;
-        s.driver[order] = find(DRIVER_IDS, RACE_DRIVERS, id, order);
-        for (u32 t = 0; t < RACE_TEAMS; t++) {
+        if (order >= MAX_DRIVERS) continue;
+        s.driver[order] = find(DRIVER_IDS, STOCK_DRIVERS, id, order < STOCK_DRIVERS ? order : (order % STOCK_DRIVERS));
+        for (u32 t = 0; t < n_teams; t++) {
             const u32 team = ld32(teams + 4 * t);
             if (seat(team, 0x40) == id || seat(team, 0x44) == id)
-                s.team[order] = find(TEAM_IDS, RACE_TEAMS, ld32(team + 0x24), order / 2);
+                s.team[order] = find(TEAM_IDS, STOCK_TEAMS, ld32(team + 0x24), std::min(order / 2, STOCK_TEAMS - 1));
         }
         moved = moved || s.driver[order] != order || s.team[order] != order / 2;
     }
     if (moved) {
         std::string line;
-        for (u32 n = 0; n < RACE_DRIVERS; n++)
+        for (u32 n = 0; n < n_drivers && n < MAX_DRIVERS; n++)
             line += " " + std::to_string(s.driver[n]) + "/" + std::to_string(s.team[n]);
         LOG_I("lineup: driver / team sounds by entry list order:%s", line.c_str());
     }
@@ -81,7 +85,7 @@ const Sounds& sounds() {   // first used in a race: the database was loaded at b
 // numbers of the spoken driver and team
 void lineup_speech(PPUContext& c) {
     const u32 order = (u32)c.r[9];
-    if (order >= RACE_DRIVERS) return;
+    if (order >= extra_cars_count()) return;
     c.r[9] = sounds().driver[order];
     c.r[0] = sounds().team[order];
 }
@@ -136,8 +140,8 @@ void lineup_engine_sets(PPUContext&) {
             bool ok = at != 0;
             if (e.number >= 0) {
                 const u32 n = (u32)e.number;
-                const std::string car = n < RACE_TEAMS ? std::string(TEAM_IDS[n]) + "2006"
-                                        : n - RACE_TEAMS < std::size(CLASSIC_CARS) ? CLASSIC_CARS[n - RACE_TEAMS] : "";
+                const std::string car = n < STOCK_TEAMS ? std::string(TEAM_IDS[n]) + "2006"
+                                        : n - STOCK_TEAMS < std::size(CLASSIC_CARS) ? CLASSIC_CARS[n - STOCK_TEAMS] : "";
                 const u32 from = engine_row(car);
                 ok = ok && from;
                 if (ok) r.onboard = ld32(from), r.outside = ld32(from + 4);
@@ -165,19 +169,19 @@ void lineup_engine_sets(PPUContext&) {
 // gets that car's.
 void lineup_engine(PPUContext& c) {
     const u32 order = (u32)c.r[3];
-    if (order >= RACE_DRIVERS) return;
+    if (order >= extra_cars_count()) return;
     const u32 team = sounds().team[order];
     c.r[3] = team * 2;
     const auto& engines = mods::engine_values();
     if (auto it = engines.find(TEAM_IDS[team]); it != engines.end()) {
-        u32 number = it->second.number >= (int)RACE_TEAMS ? (u32)it->second.number : 0;
+        u32 number = it->second.number >= (int)STOCK_TEAMS ? (u32)it->second.number : 0;
         if (const EngineSet* s = engine_set(it->second.onboard)) number = s->number;
-        if (number) c.r[3] = number + RACE_TEAMS;
+        if (number) c.r[3] = number + extra_cars_teams();
     }
 }
 
 // 0x4BE910 in 0x4BE1C0 (the race's sounds): r0 = the order of the player's driver, about to be stored
 void lineup_player(PPUContext& c) {
     const u32 order = (u32)c.r[0];
-    if (order < RACE_DRIVERS) c.r[0] = sounds().team[order] * 2 + (sounds().driver[order] & 1);
+    if (order < extra_cars_count()) c.r[0] = sounds().team[order] * 2 + (sounds().driver[order] & 1);
 }

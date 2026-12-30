@@ -539,6 +539,76 @@ bool read_wad_entry_bytes(FILE* base_f, const std::vector<u8>& tab, const std::m
     return out.size() == sz;
 }
 
+// Team ID strings from section 1 of the active season pack's entities.bin (used for safe WAD fallbacks
+// when an older/un-rebuilt custom-team pack lacks GarageScreen_Backboards_<Team>.gtf / _Desks_<Team>.gtf).
+std::vector<std::string> pack_team_ids(const PackIndex& ix) {
+    std::vector<std::string> out;
+    const u32 h_ent = mods::name_hash("entities.bin");
+    const stdfs::path root = season_pack_root();
+    auto is_from_database = [&](const stdfs::path& p) {
+        if (root.empty()) return false;
+        const stdfs::path rel = p.lexically_relative(root);
+        return !rel.empty() && lower(PATH_STR(*rel.begin())) == "database";
+    };
+    stdfs::path ent_path;
+    for (const bool want_db : {true, false}) {
+        for (const char* wad_name : {"offline.wad", "update.wad"}) {
+            auto wit = ix.wads.find(wad_name);
+            if (wit == ix.wads.end()) continue;
+            auto fit = wit->second.find(h_ent);
+            if (fit != wit->second.end() && (!want_db || is_from_database(fit->second))) {
+                ent_path = fit->second;
+                break;
+            }
+        }
+        if (!ent_path.empty()) break;
+    }
+    if (ent_path.empty()) return out;
+    FILE* f = open_read(ent_path);
+    if (!f) return out;
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz < 24 || fsz > 16 * 1024 * 1024) {
+        fclose(f);
+        return out;
+    }
+    std::vector<u8> buf((size_t)fsz);
+    if (fread(buf.data(), 1, buf.size(), f) != buf.size()) {
+        fclose(f);
+        return out;
+    }
+    fclose(f);
+    auto rd32 = [&](size_t o) -> u32 {
+        return ((u32)buf[o] << 24) | ((u32)buf[o + 1] << 16) | ((u32)buf[o + 2] << 8) | (u32)buf[o + 3];
+    };
+    size_t pos = 0;
+    for (int sec = 0; sec < 2; ++sec) {
+        if (pos + 12 > buf.size()) return out;
+        const u32 rec_sz = rd32(pos + 4);
+        const u32 count = rd32(pos + 8);
+        if (rec_sz < 16 || rec_sz > 4096 || count > 256) return out;
+        pos += 12;
+        for (u32 i = 0; i < count; ++i) {
+            if (pos + rec_sz + 12 > buf.size()) return out;
+            const u32 pool_sz = rd32(pos + rec_sz);
+            const size_t pool_start = pos + rec_sz + 4;
+            if (pool_start + pool_sz + 8 > buf.size()) return out;
+            if (sec == 1) {
+                const u32 id_off = rd32(pos + 4);
+                if (id_off < pool_sz) {
+                    std::string s;
+                    for (u32 k = id_off; k < pool_sz && buf[pool_start + k] != 0 && s.size() < 64; ++k)
+                        s.push_back((char)buf[pool_start + k]);
+                    if (!s.empty()) out.push_back(std::move(s));
+                }
+            }
+            pos = pool_start + pool_sz + 8;
+        }
+    }
+    return out;
+}
+
 std::shared_ptr<const WadLayout> build_layout(const std::string& host, const std::map<u32, stdfs::path>& repl,
                                               const std::string& wad_fname_lower) {
     FILE* f = open_read(stdfs::u8path(host));
@@ -560,6 +630,25 @@ std::shared_ptr<const WadLayout> build_layout(const std::string& host, const std
     }
     std::map<u32, size_t> slot;                                  // hash -> entry index
     for (u32 i = 0; i < count; i++) slot[be32(&tab[i * 16])] = i;
+    // Safe GarageScreen fallback aliases: if a custom team lacks GarageScreen_Backboards_<Team>.gtf
+    // or GarageScreen_Desks_<Team>.gtf in both the base WAD and mod pack, alias its hash to Studio.
+    std::vector<std::pair<u32, size_t>> studio_aliases;
+    if (wad_fname_lower == "offline.wad" || wad_fname_lower == "stream.wad") {
+        const auto bb_it = slot.find(mods::name_hash("Models/TextureSwaps/GarageScreen_Backboards_Studio.gtf"));
+        const auto dk_it = slot.find(mods::name_hash("Models/TextureSwaps/GarageScreen_Desks_Studio.gtf"));
+        if (bb_it != slot.end() || dk_it != slot.end()) {
+            for (const std::string& tid : pack_team_ids(index())) {
+                if (bb_it != slot.end()) {
+                    const u32 h = mods::name_hash("Models/TextureSwaps/GarageScreen_Backboards_" + tid + ".gtf");
+                    if (!slot.count(h) && !repl.count(h)) studio_aliases.emplace_back(h, bb_it->second);
+                }
+                if (dk_it != slot.end()) {
+                    const u32 h = mods::name_hash("Models/TextureSwaps/GarageScreen_Desks_" + tid + ".gtf");
+                    if (!slot.count(h) && !repl.count(h)) studio_aliases.emplace_back(h, dk_it->second);
+                }
+            }
+        }
+    }
 
     std::map<u32, std::vector<u8>> mem_repl;
     const auto stv = mods::soft_tyre_visuals();
@@ -637,10 +726,10 @@ std::shared_ptr<const WadLayout> build_layout(const std::string& host, const std
     }
     fclose(f);
 
-    if (repl.empty() && mem_repl.empty()) return nullptr;
+    if (repl.empty() && mem_repl.empty() && studio_aliases.empty()) return nullptr;
 
     auto L = std::make_shared<WadLayout>();
-    size_t n_new = 0;
+    size_t n_new = studio_aliases.size();
     for (auto& [h, p] : repl)
         if (!slot.count(h)) n_new++;
     for (auto& [h, b] : mem_repl)
@@ -658,6 +747,11 @@ std::shared_ptr<const WadLayout> build_layout(const std::string& host, const std
     }
     u64 off = align_up(L->base + orig_size);
     u32 next = count;
+    for (const auto& [h, src_i] : studio_aliases) {
+        u8* e = &L->head[8 + next++ * 16];
+        memcpy(e, &L->head[8 + src_i * 16], 16);
+        put_be32(e, h);
+    }
     size_t replaced = 0;
     for (auto& [h, p] : repl) {
         u64 sz = stdfs::file_size(p, ec);
@@ -690,8 +784,9 @@ std::shared_ptr<const WadLayout> build_layout(const std::string& host, const std
         LOG_W("mods: %s would exceed 4 GB, left as is", host.c_str());
         return nullptr;
     }
-    LOG_I("mods: %s: %zu entries replaced, %zu added", PATH_STR(stdfs::u8path(host).filename()).c_str(), replaced,
-          L->added.size() - replaced);
+    LOG_I("mods: %s: %zu entries replaced, %zu added%s", PATH_STR(stdfs::u8path(host).filename()).c_str(), replaced,
+          L->added.size() - replaced,
+          studio_aliases.empty() ? "" : (" (+ " + std::to_string(studio_aliases.size()) + " garage fallback aliases)").c_str());
     return L;
 }
 
@@ -1045,7 +1140,7 @@ static const std::vector<u32>& points_table() {
                 char* end;
                 long v = strtol(p, &end, 10);
                 if (end == p) { p++; continue; }
-                if (v >= 0 && t.size() < 22) t.push_back((u32)v);
+                if (v >= 0 && t.size() < 26) t.push_back((u32)v);
                 p = end;
             }
         }
@@ -1078,7 +1173,8 @@ bool points_hook(PPUContext& c) {
 // therefore worked out from the position counts, which are complete and in the save too: the save's layout stays, and
 // a season under way gets the points it missed. The stored totals are only refreshed (drivers cut at 255) for a game
 // without the pack.
-void sub_001CCAD0(PPUContext& __restrict c);
+__attribute__((weak)) void sub_001CCAD0(PPUContext& __restrict c);
+__attribute__((weak)) bool season_stats_active();
 
 namespace {
 constexpr u32 ST_DRIVER_COUNTS = 0x1D28, ST_DRIVER_POINTS = 0x1F22, ST_TEAM_POINTS = 0x1F68,
@@ -1129,7 +1225,8 @@ bool standings_team_points_hook(PPUContext& c) {
 // then more wins, more second places ..., then 0x1CCAD0 (the order of entry). Its one caller, 0x1CCDD0, sorts the teams
 // right after it (0x1CBD4C, by the u16 totals), so those are refreshed here as well.
 bool standings_sort_hook(PPUContext& c) {
-    if (points_table().empty()) return false;
+    if (season_stats_active && season_stats_active()) return false;
+    if (points_table().empty() || !sub_001CCAD0) return false;
     const u32 begin = (u32)c.r[3], n = ((u32)c.r[4] - begin) / 4, st = (u32)c.r[6];
     standings_refresh(st);
     struct Row {

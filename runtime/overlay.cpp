@@ -6,6 +6,7 @@
 bool is_f1tv_mode();
 bool replay_or_tv();   // hle_replay.cpp: F1 TV or a replay on screen
 
+#include "extra_cars.h"
 #include "host.h"
 #include "kernel.h"
 #include "mods.h"
@@ -42,9 +43,9 @@ constexpr u32 kCareerProfilePtr    = 0x70A950u;     // loaded career profile str
 constexpr u32 kMinValidPtr         = 0x10000u;
 constexpr u32 kCareerDriverHash    = 0xA006D293u;   // driver id_hash for career player
 
-constexpr int kTeamCount           = 11;
+inline int team_count()            { return (int)extra_cars_teams(); }
 constexpr int kSeatsPerTeam        = 2;
-constexpr int kMaxCars             = 22;
+constexpr int kMaxCars             = (int)kMaxGridCars;
 constexpr u32 kTeamStride          = 12u;
 constexpr u32 kSeatStride          = 4u;
 
@@ -53,8 +54,8 @@ constexpr u32 kTlTrackInfoOff      = 0x7F0u;
 constexpr u32 kTlSessionFlagsOff   = 0x808u;        // 2056
 constexpr u32 kTlWeatherPtrOff     = 0x80Cu;
 constexpr u32 kTlTotalLapsOff      = 0x1A24u;
-constexpr u32 kTlHumanSlotTableOff = 0x1A5Cu;
-constexpr u32 kTlCarsTableOff      = 0x1AC8u;
+constexpr u32 kTlHumanSlotTableOff = kTrackLogicCtrlOff;
+constexpr u32 kTlCarsTableOff      = kTrackLogicTeamsOff;
 constexpr u32 kWeatherWetnessOff   = 0x24u;
 
 constexpr u64 kSFlagRaceBit         = 1ull << 61;
@@ -1147,7 +1148,7 @@ void update_speed(u64 now) {
         return;
     }
     const u32 tl = ld32(addr::kTimingListPtr);
-    if (!tl || !mem::readable(tl + addr::kTlCarsTableOff, addr::kTeamCount * addr::kTeamStride)) {
+    if (!tl || !mem::readable(tl + addr::kTlCarsTableOff, addr::team_count() * addr::kTeamStride)) {
         g_speed = cur;
         return;
     }
@@ -1156,7 +1157,7 @@ void update_speed(u64 now) {
         g_speed = cur;
         return;
     }
-    for (int t = 0; t < addr::kTeamCount; t++) {
+    for (int t = 0; t < addr::team_count(); t++) {
         for (int s = 0; s < addr::kSeatsPerTeam; s++) {
             const u32 car = ld32(tl + addr::kTlCarsTableOff + (u32)(t * addr::kTeamStride + s * addr::kSeatStride));
             if (!car || !mem::readable(car + 0x70, 4)) continue;
@@ -1254,7 +1255,7 @@ void sample_laptimes(u64 now) {
         return;
     }
     const u32 tl = ld32(addr::kTimingListPtr);
-    if (!tl || !mem::readable(tl + addr::kTlTrackInfoOff, 4) || !mem::readable(tl + addr::kTlCarsTableOff, addr::kTeamCount * addr::kTeamStride)) {
+    if (!tl || !mem::readable(tl + addr::kTlTrackInfoOff, 4) || !mem::readable(tl + addr::kTlCarsTableOff, addr::team_count() * addr::kTeamStride)) {
         g_lap = cur;
         return;
     }
@@ -1276,7 +1277,7 @@ void sample_laptimes(u64 now) {
             cur.wetness = std::clamp(std::bit_cast<float>(ld32(w + addr::kWeatherWetnessOff)), 0.0f, 1.0f);
     }
 
-    for (int t = 0; t < addr::kTeamCount; t++) {
+    for (int t = 0; t < addr::team_count(); t++) {
         for (int s = 0; s < addr::kSeatsPerTeam; s++) {
             const u32 car = ld32(tl + addr::kTlCarsTableOff + (u32)(t * addr::kTeamStride + s * addr::kSeatStride));
             if (!car || !mem::readable(car + addr::kCarMinReadSize, 4)) continue;
@@ -1441,7 +1442,7 @@ struct TowerState {
     int leader_lap = 0;
     int total_laps = 0;
     int count = 0;
-    TowerRow rows[22]{};
+    TowerRow rows[addr::kMaxCars]{};
     u64 auto_until_us = 0;
     u32 tl = 0;
     int last_human_sector = -1;
@@ -1450,8 +1451,8 @@ struct TowerState {
     u64 sample_at = 0;
     u64 ui_at = 0;
     static constexpr int kCpRing = 400;
-    int last_cp[22]{};
-    u32 cp_tick[22][kCpRing]{};
+    int last_cp[addr::kMaxCars]{};
+    u32 cp_tick[addr::kMaxCars][kCpRing]{};
 };
 TowerState g_tower;
 
@@ -1672,7 +1673,7 @@ void sample_timing_tower(u64 now) {
         return;
     }
     const u32 tl = ld32(addr::kTimingListPtr);
-    if (!tl || !mem::readable(tl + addr::kTlTrackInfoOff, 4) || !mem::readable(tl + addr::kTlCarsTableOff, addr::kTeamCount * addr::kTeamStride)) {
+    if (!tl || !mem::readable(tl + addr::kTlTrackInfoOff, 4) || !mem::readable(tl + addr::kTlCarsTableOff, addr::team_count() * addr::kTeamStride)) {
         g_tower.in_race = false;
         g_tower.count = 0;
         return;
@@ -1719,7 +1720,7 @@ void sample_timing_tower(u64 now) {
     CarSnap snaps[addr::kMaxCars]{};
     int human_idx = -1;
 
-    for (int t = 0; t < addr::kTeamCount; ++t) {
+    for (int t = 0; t < addr::team_count(); ++t) {
         for (int s = 0; s < addr::kSeatsPerTeam; ++s) {
             const u32 car = ld32(tl + addr::kTlCarsTableOff + (u32)(t * addr::kTeamStride + s * addr::kSeatStride));
             if (!car || !mem::readable(car + addr::kCarMinReadSize, 4)) continue;
@@ -1759,11 +1760,11 @@ void sample_timing_tower(u64 now) {
         }
     }
 
-    int order[22]{};
+    int order[addr::kMaxCars]{};
     int cnt = 0;
     int first_pos = -1;
     bool has_native_pos = false;
-    for (int i = 0; i < 22; ++i) {
+    for (int i = 0; i < addr::kMaxCars; ++i) {
         if (snaps[i].valid) {
             order[cnt++] = i;
             if (first_pos < 0) first_pos = snaps[i].pos;
@@ -1779,8 +1780,8 @@ void sample_timing_tower(u64 now) {
             return a < b;
         }
         if ((is_race_bit || is_f1tv_race) && has_native_pos) {
-            const int pa = (snaps[a].pos >= 1 && snaps[a].pos <= 22) ? snaps[a].pos : 99;
-            const int pb = (snaps[b].pos >= 1 && snaps[b].pos <= 22) ? snaps[b].pos : 99;
+            const int pa = (snaps[a].pos >= 1 && snaps[a].pos <= addr::kMaxCars) ? snaps[a].pos : 99;
+            const int pb = (snaps[b].pos >= 1 && snaps[b].pos <= addr::kMaxCars) ? snaps[b].pos : 99;
             if (pa != pb) return pa < pb;
         }
         if (snaps[a].is_dnf != snaps[b].is_dnf) return !snaps[a].is_dnf;
@@ -1843,7 +1844,7 @@ void sample_timing_tower(u64 now) {
         const CarSnap& cs = snaps[order[r]];
         TowerRow& tr = g_tower.rows[r];
         tr.slot = cs.slot;
-        tr.pos = (!quali_sheet && (is_race_bit || is_f1tv_race) && has_native_pos && cs.pos >= 1 && cs.pos <= 22) ? cs.pos : (r + 1);
+        tr.pos = (!quali_sheet && (is_race_bit || is_f1tv_race) && has_native_pos && cs.pos >= 1 && cs.pos <= addr::kMaxCars) ? cs.pos : (r + 1);
         tr.is_human = quali_sheet ? cs.is_human : (!tv_mode && cs.is_human);
         tr.is_dnf = quali_sheet ? (cs.best_ticks <= 0) : cs.is_dnf;
         tr.is_in_pit = !quali_sheet && !cs.is_dnf && cs.is_in_pit;
@@ -1976,8 +1977,8 @@ struct TowerUi {
     float x = 14.0f;
     float y = 10.0f;
     int gap_mode = 0;   // 0=Gap (player), 1=To leader, 2=Interval (car ahead), 3=Pit stops
-    int max_rows = 22;  // 3..22 visible rows (vertical length without changing width/scale)
-    int last_env_rows = -1; // last F1CE_TIMING_TOWER_ROWS seen (detects Launcher change back to All/22)
+    int max_rows = addr::kMaxCars;  // 3..kMaxCars visible rows
+    int last_env_rows = -1; // last F1CE_TIMING_TOWER_ROWS seen
     bool prev_down = false;
     bool dragging_move = false;
     bool dragging_resize = false;
@@ -1987,7 +1988,7 @@ struct TowerUi {
     float drag_start_x = 0.0f;
     float drag_start_y = 0.0f;
     float drag_start_scale = 1.0f;
-    int drag_start_rows = 22;
+    int drag_start_rows = addr::kMaxCars;
     bool hover_grip = false;
     bool hover_bottom = false;
 };
@@ -1997,7 +1998,7 @@ int env_tower_rows() {
     static const int v = [] {
         const char* e = getenv("F1CE_TIMING_TOWER_ROWS");
         if (!e || !*e) return 0;
-        return std::clamp(atoi(e), 3, 22);
+        return std::clamp(atoi(e), 3, addr::kMaxCars);
     }();
     return v;
 }
@@ -2018,15 +2019,15 @@ void load_tower_config() {
             else if (sscanf(line, "y=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.y = std::max(0.0f, fv);
             else if (sscanf(line, "scale=%f", &fv) == 1 && std::isfinite(fv)) g_tower_ui.scale = std::clamp(fv, 0.70f, 1.85f);
             else if (sscanf(line, "gap_mode=%d", &iv) == 1) g_tower_ui.gap_mode = std::clamp(iv, 0, 3);
-            else if (sscanf(line, "max_rows=%d", &iv) == 1) g_tower_ui.max_rows = std::clamp(iv, 3, 22);
-            else if (sscanf(line, "env_rows=%d", &iv) == 1) saved_env_rows = std::clamp(iv, 0, 22);
+            else if (sscanf(line, "max_rows=%d", &iv) == 1) g_tower_ui.max_rows = std::clamp(iv, 3, addr::kMaxCars);
+            else if (sscanf(line, "env_rows=%d", &iv) == 1) saved_env_rows = std::clamp(iv, 0, addr::kMaxCars);
         }
         fclose(f);
     }
     const int er = env_tower_rows();
     g_tower_ui.last_env_rows = er;
     if (er != saved_env_rows) {
-        g_tower_ui.max_rows = (er > 0) ? er : 22;
+        g_tower_ui.max_rows = (er > 0) ? er : addr::kMaxCars;
         save_tower_config();
     }
 }
@@ -2042,9 +2043,9 @@ void save_tower_config() {
 
 // Selects a contiguous sliding window of g_tower.rows[] centered around the player (or watched driver in
 // Replay/F1 TV) when max_rows < g_tower.count. Always continuous (no awkward position jumps).
-int visible_tower_rows(int out_idx[22], int watched_slot) {
-    const int total = std::clamp(g_tower.count, 0, 22);
-    const int limit = std::clamp(g_tower_ui.max_rows, 3, 22);
+int visible_tower_rows(int out_idx[addr::kMaxCars], int watched_slot) {
+    const int total = std::clamp(g_tower.count, 0, addr::kMaxCars);
+    const int limit = std::clamp(g_tower_ui.max_rows, 3, addr::kMaxCars);
     if (total <= limit) {
         for (int i = 0; i < total; ++i) out_idx[i] = i;
         return total;
@@ -2081,7 +2082,7 @@ void tower_mouse_locked(float W, float H) {   // requires g_m (may call show_not
     }
     const float S = ui_scale(W, H);
     if (S <= 0.0f) return;
-    int vis_idx[22];
+    int vis_idx[addr::kMaxCars];
     const int vis_count = visible_tower_rows(vis_idx, ::replay_watched_slot());
     const float sc = g_tower_ui.scale;
     const float row_px = 14.0f * sc * S;
@@ -2195,7 +2196,7 @@ void draw_timing_tower(ImDrawList* dl, float W, float H) {
     const float x0 = g_tower_ui.x * S, y0 = g_tower_ui.y * S;
     const float sz = 11.5f * U;
     const int watched_slot = ::replay_watched_slot();
-    int vis_idx[22];
+    int vis_idx[addr::kMaxCars];
     const int vis_count = visible_tower_rows(vis_idx, watched_slot);
 
     for (int vr = 0; vr < vis_count; ++vr) {
@@ -2392,10 +2393,11 @@ void sample_weather_forecast(u64 now) {
     g_wx.session_tick = mem::readable(0x100DB35C, 4) ? ld32(0x100DB35C) : 0;
 
     int max_lap = 0;
-    if (mem::readable(tl + 0x1AC8, 11 * 12)) {
-        for (int t = 0; t < 11; ++t) {
-            for (int s = 0; s < 2; ++s) {
-                const u32 car = ld32(tl + 0x1AC8 + (u32)(t * 12 + s * 4));
+    const int n_teams = addr::team_count();
+    if (mem::readable(tl + addr::kTlCarsTableOff, (u32)(n_teams * addr::kTeamStride))) {
+        for (int t = 0; t < n_teams; ++t) {
+            for (int s = 0; s < addr::kSeatsPerTeam; ++s) {
+                const u32 car = ld32(tl + addr::kTlCarsTableOff + (u32)(t * addr::kTeamStride + s * addr::kSeatStride));
                 if (car && mem::readable(car + 0x60, 4)) {
                     const int lap = (int)(s16)ld16(car + 0x5C);
                     if (lap > max_lap) max_lap = lap;
@@ -3490,8 +3492,8 @@ PhotoPanelInput take_photo_input() {
 
 std::string driver_code(u32 entity) {
     const u32 tl = mem::readable(addr::kTimingListPtr, 4) ? ld32(addr::kTimingListPtr) : 0;
-    if (!tl || !mem::readable(tl + addr::kTlCarsTableOff, addr::kTeamCount * addr::kTeamStride) || !mem::readable(entity, 0x70)) return {};
-    for (u32 t = 0; t < (u32)addr::kTeamCount; t++)
+    if (!tl || !mem::readable(tl + addr::kTlCarsTableOff, addr::team_count() * addr::kTeamStride) || !mem::readable(entity, 0x70)) return {};
+    for (u32 t = 0; t < (u32)addr::team_count(); t++)
         for (u32 s = 0; s < (u32)addr::kSeatsPerTeam; s++) {
             if (ld32(tl + addr::kTlCarsTableOff + t * addr::kTeamStride + s * addr::kSeatStride) != entity) continue;
             char b[8] = {};

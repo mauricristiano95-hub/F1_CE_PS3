@@ -130,6 +130,8 @@ struct Season {
     Json engines, engine_own;           // DATABASE/engines.json {team: {onboard, outside}} (recording sets); the game's own
     Json tracks_meta;                   // TRACKS/tracks.json: custom tracks installed per slot id
     Json stock_tracks;                  // fallback stock track rows when pack has no DATABASE/entities.json yet
+    Json restorable_teams;              // archived removed teams + missing stock 2006 teams [{id,name,archived,stock,drivers}]
+    std::vector<std::string> donor_teams;   // stock 2006 donor teams for cloning a new custom team
     std::vector<std::string> stray_entities;   // any entities.bin outside DATABASE/ (e.g. MAPS/offline.wad/entities.bin)
     std::unordered_map<std::string, Json> files;   // template.json pictures: {"used": [...], "mask": true}
     std::vector<std::string> race_teams, race_drivers, steering_teams, crew_teams, known_teams, classic_models;

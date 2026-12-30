@@ -215,6 +215,8 @@ void loaded(const Reply& r, int index) {
     if (const Json* v = res.get("engine_own")) s.engine_own = *v;
     if (const Json* v = res.get("tracks_meta")) s.tracks_meta = *v;
     if (const Json* v = res.get("stock_tracks")) s.stock_tracks = *v;
+    if (const Json* v = res.get("restorable_teams")) s.restorable_teams = *v;
+    s.donor_teams = strings_of(res.get("donor_teams"));
     s.stray_entities = strings_of(res.get("stray_entities"));
     forms_reset();
     preview_reset();
@@ -227,7 +229,7 @@ void loaded(const Reply& r, int index) {
         Json fixed = lu.get("fixed") ? *lu.get("fixed") : Json();
         Dialog d;
         d.title = "Driver line-up not valid";
-        d.text = "Each of the 22 race drivers needs one row and exactly one seat.\n\n" + problems +
+        d.text = "Each of the " + std::to_string(s.race_drivers.size()) + " race drivers needs one row and exactly one seat.\n\n" + problems +
                  "\nRepair it like this? (Save to keep it)\n\n" + done;
         d.buttons = {"Repair", "Keep as it is"};
         d.done = [fixed, done](int b, const std::string&, bool) {

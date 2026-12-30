@@ -24,6 +24,7 @@
 #include <unistd.h>
 #endif
 
+#include "extra_cars.h"
 #include "kernel.h"
 
 namespace {
@@ -129,24 +130,25 @@ PresenceState sample_game_state() {
     u32 total_laps = 0;
     if (mem::readable(track_logic + 0x1A24, 4)) total_laps = ld32(track_logic + 0x1A24);
 
-    // Locate human car in TrackLogic + 0x1AC8 (11 teams x 12-byte stride)
+    // Locate human car in TrackLogic + kTrackLogicTeamsOff (up to 13 teams x 12-byte stride)
     int human_team = -1;
     u32 human_car = 0;
-    if (mem::readable(track_logic + 0x1AC8, 11 * 12)) {
-        for (int t = 0; t < 11 && !human_car; t++) {
+    const u32 n_teams = extra_cars_teams();
+    if (mem::readable(track_logic + kTrackLogicTeamsOff, n_teams * 12)) {
+        for (u32 t = 0; t < n_teams && !human_car; t++) {
             for (int s = 0; s < 2 && !human_car; s++) {
-                const u32 car = ld32(track_logic + 0x1AC8 + (u32)(t * 12 + s * 4));
+                const u32 car = ld32(track_logic + kTrackLogicTeamsOff + (u32)(t * 12 + s * 4));
                 if (!car || !mem::readable(car + 0x70, 4)) continue;
                 bool is_human = (ld32(car + 0x64) & 2u) != 0;
                 if (!is_human) {
                     const u32 slot = ld32(car + 0x6C);
-                    if (slot < 22 && mem::readable(track_logic + 0x1A5C + 4 * slot, 4) &&
-                        ld32(track_logic + 0x1A5C + 4 * slot) == 0)
+                    if (slot < kMaxGridCars && mem::readable(track_logic + kTrackLogicCtrlOff + 4 * slot, 4) &&
+                        ld32(track_logic + kTrackLogicCtrlOff + 4 * slot) == 0)
                         is_human = true;
                 }
                 if (is_human) {
                     human_car = car;
-                    human_team = t;
+                    human_team = (int)t;
                 }
             }
         }

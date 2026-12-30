@@ -43,6 +43,7 @@ records; a car driven by the AI uses its team's engine (2), gearbox (3) and drag
 AI cars drive to a target speed: worse values slow them, better ones than the original change nothing on their own.
 Import changes only the decoded fields named below; unedited values and padding words retain their exact original bytes.
 """
+import copy
 import json
 import struct
 import sys
@@ -82,7 +83,7 @@ SECTION_LABELS = [
 NAMES = [
     # 2006 teams (11)
     'renault', 'mclaren', 'ferrari', 'toyota', 'williams', 'honda', 'redbull', 'bmw', 'midland', 'tororosso',
-    'superaguri',
+    'superaguri', 'forceindia',
     # Classic cars (8)
     'lotus72e', 'cooperclimax', 'renaultrs01', 'hondara272', 'lotus49c', 'williamsfw18', 'williamsfw06', 'alfa158',
     # Global / AI / controllers / brakes
@@ -540,6 +541,36 @@ def migrate(js) -> int:
 def apply(d, js) -> int:
     changed = 0
     sections = d['sections']
+
+    # Seed physics records (sections 1..5, collision hulls, damage AABBs) for any custom teams
+    # not present in stock dynamics.bin, cloning from their recorded _donor (or midland).
+    default_donor = name_key('midland')
+    for tname, t in js.get('teams', {}).items():
+        if not isinstance(t, dict):
+            continue
+        new = name_key(tname)
+        if new in sections[1]['records']:
+            continue
+        donor_name = str(t.get('_donor') or 'midland').lower()
+        old = name_key(donor_name)
+        if old not in sections[1]['records']:
+            old = default_donor
+        if old not in sections[1]['records']:
+            continue
+        for section in sections[1:6]:
+            records = section['records']
+            if new not in records and old in records:
+                records[new] = bytearray(records[old])
+                changed += 1
+        for field in ('collision_hulls', 'damage_aabbs'):
+            rows = d.get(field) or []
+            if rows and not any(r['key_hash'] == new for r in rows):
+                src = next((r for r in rows if r['key_hash'] == old), None)
+                if src is not None:
+                    rec = copy.deepcopy(src)
+                    rec['key_hash'] = new
+                    rows.append(rec)
+                    changed += 1
 
     # 1. Section 0: global_offline
     goff = js.get('global_offline')

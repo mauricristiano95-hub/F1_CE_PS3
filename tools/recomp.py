@@ -26,7 +26,7 @@ from ppc import (RA, RB, RC, RD, RS, SIMM, UIMM, DS, BO, BI, BD, LI, AA, LK, CRF
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "generated"
 CHUNK = 400
-HOOKS = {0x109BF4: "pit_fuel_hook",
+HOOKS = {0x5EEF70: "classification_append_hook", 0x109BF4: "pit_fuel_hook",
          0x3FB310: "camera_projection_hook",   # camera projection and frustum, see runtime/hle_aspect.cpp
          0x10E54C: "opening_laps_failure_hook",
          0x2B5F60: "career_engine_article_hook",
@@ -60,7 +60,23 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x24777C: "career_resume_loader_hook", 0x3EBB2C: "ingame_save_host_hook",
          0x1E7EA8: "ingame_delete_host_hook", 0x24D870: "career_resume_loop_hook",
          0x24DBBC: "career_resume_cleanup_hook",   # hle_career_suspend.cpp
-         0x25B6DC: "career_start_hook", 0x2AC0B4: "career_trial_offer_hook",   # career_start.cpp: new career's offers
+         0x25B6DC: "career_start_hook", 0x25B24C: "career_bin_reconcile_hook", 0x2AC0B4: "career_trial_offer_hook",   # career_start.cpp: new career's offers & roster reconcile
+         0x1C90B4: "season_get_max_drivers_hook", 0x1C90BC: "season_set_in_round_hook",
+         0x1C90D4: "season_get_max_teams_hook", 0x1C90DC: "season_get_rounds_hook",
+         0x1C90E4: "season_is_round_hook", 0x1C91DC: "season_has_driver_hook",
+         0x1C9294: "season_driver_in_round_hook", 0x1C946C: "season_set_fl_hook",
+         0x1C94A4: "season_reset_hook", 0x1C9668: "season_round_winner_drv_hook",
+         0x1C9758: "season_round_drv_at_pos_hook", 0x1C9850: "season_serialize_hook",
+         0x1C9E2C: "season_deserialize_hook", 0x1CA408: "season_round_winner_team_hook",
+         0x1CA4C8: "season_team_by_rank_hook", 0x1CA528: "season_driver_by_rank_hook",
+         0x1CA5E0: "season_team_points_hook", 0x1CA65C: "season_team_rank_hook",
+         0x1CA6D0: "season_team_prev_rank_hook", 0x1CA908: "season_set_grid_pos_hook",
+         0x1CAAC8: "season_get_grid_pos_hook", 0x1CAB74: "season_get_race_pos_hook",
+         0x1CAC20: "season_round_drv_pts_hook", 0x1CB088: "season_round_team_pts_hook",
+         0x1CB9D8: "season_round_team_by_rank_hook", 0x1CC14C: "season_init_hook",
+         0x1CC4D8: "season_record_result_hook", 0x1CC818: "season_driver_points_hook",
+         0x1CC8C0: "season_driver_rank_hook", 0x1CC968: "season_driver_prev_rank_hook",
+         0x1CD250: "season_finish_round_hook", 0x1CD2A4: "season_start_round_hook",   # season_stats.cpp: 20/24-car standings
          0x3574C0: "controller_update_hook",   # hle_rumble.cpp
          0x36F0E8: "playercam_update_hook", 0x36F79C: "playercam_setcam_hook",   # hle_camera.cpp
          0x36DEFC: "camshake_hook", 0x36C764: "camshake2_hook", 0x36DA0C: "camshake3_hook", 0x36DC3C: "camshake3_hook",
@@ -73,14 +89,17 @@ HOOKS = {0x109BF4: "pit_fuel_hook",
          0x4F6128: "geom_ring_alloc_hook",   # hle_geom.cpp: the geometry jobs' output ring (its allocation only)
          0x438E10: "dl_setup_hook", 0x438790: "dl_data_end_hook",   # hle_geom.cpp: the recorded draws' buffers
          0x1BFC14: "points_hook",   # mods.cpp: championship points for a finishing position (season pack)
-         0x1CC818: "standings_driver_points_hook", 0x1CA5E0: "standings_team_points_hook",   # and the totals
-         0x1D241C: "standings_sort_hook",
+         0x1D241C: "standings_sort_hook",   # mods.cpp (22-car totals >255; 20/24-car delegated via season_stats.cpp)
          0x52D504: "gfx_pool_setup_hook", 0x4EEADC: "gfx_main_alloc_hook",   # hle_gfxmem.cpp: graphics memory
          0x4EEC20: "gfx_local_alloc_hook",
          0x2CED34: "photo_view_hook",   # hle_photo.cpp: the view of the frame (camera matrix, field of view)
-         0x154624: "replay_tv_world_hook"}   # hle_replay.cpp: TV/replay world capture + keep camera on pitting car
+         0x154624: "replay_tv_world_hook",   # hle_replay.cpp: TV/replay world capture + keep camera on pitting car
+         0x1E1784: "race_settings_set_hook", 0x1E17F8: "race_settings_get_drv_hook",   # extra_cars.cpp
+         0x1E181C: "race_settings_get_team_hook", 0x4C5E60: "engine_sound_idx_hook"}
 # debug probes: runtime code called with the context before the instruction at that address
-PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cpp
+PROBES = {0x37BAAC: "classification_rows_probe", 0x37BDC0: "classification_release_probe",
+          0x37CA1C: "classification_pages_probe",
+          0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cpp
           0x43EBA8: "exposure_probe",   # hle_exposure.cpp: the scene luminance's target, before its adaptation
           0x10E6F8: "engine_blowout_probe",  # scheduled failure sets engine power to zero
           0x249518: "shake_tick_probe", 0x249B38: "shake_tick_probe",   # hle_physics.cpp: before a main loop tick
@@ -98,7 +117,16 @@ PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cp
           0x5514A0: "jobpoll_551410",   # spu_pm.cpp: the MP3 decoder's "queue done?" poll
           0x536E7C: "mp3_result_536e7c",   # spu_pm.cpp: negative MP3 decode results (music ring overrun)
           0x5BBBB4: "audio_cmd",   # hle_misc.cpp: the sound engine's command dispatch (F1CE_AUDIO_CMD_LOG)
-          0x7534C: "lua_script_loaded", 0x75428: "lua_script_ran",   # hle_frontend.cpp: front-end script loader
+          0x75348: "lua_script_pre_load", 0x7534C: "lua_script_loaded", 0x75428: "lua_script_ran",   # hle_frontend.cpp: front-end script loader
+          0x236D24: "garage_set_teams_probe",     # extra_cars.cpp: expand 3D Garage team list for 10/12-team grids
+          0x1E1B54: "find_team_fallback_probe",   # extra_cars.cpp: fallback to TEAMS[0] when a deleted team is looked up
+          0x1E1BC4: "find_driver_fallback_probe", # extra_cars.cpp: fallback to TEAMS[0].driver1 when a deleted driver is looked up
+          0x1E1A9C: "find_driver_fallback_probe",
+          0x1FF65C: "playerteam_get_probe",       # extra_cars.cpp: remap deleted/stale regional default playerteam
+          0x1FF6B4: "playerteam_set_probe",
+          0x1FF778: "playerdriver_get_probe",     # extra_cars.cpp: remap deleted/stale regional default playerdriver
+          0x1FF7D0: "playerdriver_set_probe",
+          0x24A160: "sim_race_entrylist_probe",   # extra_cars.cpp: full 26-entry Session+0x530 copy for Career sim GP
           0x652494: "lineup_speech", 0x4C71CC: "lineup_engine", 0x4BE910: "lineup_player",   # lineup.cpp: season packs
           0x5B488: "lineup_engine_sets",   # lineup.cpp: before a race loads its cars' engine recordings
           0x4A528: "wad_entry_name",   # mods.cpp: archive entry names asked for (F1CE_WAD_NAMES)
@@ -113,7 +141,544 @@ PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cp
           0x4EF8C8: "gfx_cmdlist_size_probe", 0x4EF8F4: "gfx_cmdlist_probe",   # bigger command lists
           0x48ABC0: "frame_buf_reset_probe", 0x48A524: "frame_buf_reset_probe", 0x48AF0C: "frame_buf_reset_probe",
           0x48ADAC: "frame_buf_used_probe",   # hle_geom.cpp: the frame lists' data buffers (and the ring's use)
-          0x48AA68: "geom_ring_map_probe", 0x48AE0C: "geom_ring_reset_probe"}   # the job output ring's size
+          0x48AA68: "geom_ring_map_probe", 0x48AE0C: "geom_ring_reset_probe",   # the job output ring's size
+          0x1E1D18: "race_settings_clear_probe", 0x1E2000: "race_settings_clear_probe",   # extra_cars.cpp
+          0x1E1934: "race_settings_find_probe",
+          0x1F956C: "num_teams_probe",
+          0xCD5F4: "pit_slot_cmp_cd5f0_probe", 0xCD620: "pit_slot_cmp_cd5f0_probe",
+          0xCCBDC: "pit_slot_max_cc8cc_probe", 0xCCF24: "pit_slot_max_cc8cc_probe",
+          0x1D6F3C: "track_tbf_alias_probe",
+          0x1C15DC: "session_sort_tmp_begin_probe",   # extra_cars.cpp: sub_001C15B0 tmp[26] buffer
+          0x1C1918: "session_sort_tmp_end_probe",
+          0x16C274: "phys_16c168_flags_probe",        # extra_cars.cpp: sub_0016C168 / sub_0016EBAC stack redirects
+          0x16C2AC: "phys_16c168_r14_probe",
+          0x16C62C: "phys_16c168_r27_probe",
+          0x16EC68: "phys_16ebac_r9_probe",
+          0x16EC7C: "phys_16ebac_r16_probe",
+          0x1351A0: "reloc_100db674_probe"}
+# Exact-PC 16-bit signed immediate overrides for Phase 1 24-car / 12-team tail-relocations (extra_cars.cpp).
+# Applies to addi/li (op 14), cmpwi (op 11), and non-indexed integer loads/stores ONLY at verified PCs.
+# Offline TV classification: twelve native 0x818-byte widgets per page.
+# The footer, containing object and final flag move by one widget stride.
+CLASSIFICATION_LAYOUT = {
+    # Weekend lap ranking reads the time field at results +20.
+    0x5FEC48: 7604,
+    0x5FF37C: 7604,
+    # Seventh knockout widget. Shift the following label and session fields.
+    0x3694E8: 13320,
+    0x36950C: 13320,
+    0x376100: 12440,
+    0x3762E0: 12440,
+    0x3764D8: 13296,
+    0x376570: 13308,
+    0x376574: 13312,
+    0x37663C: 13300,
+    0x376654: 13304,
+    0x3766D0: 13300,
+    0x376768: 13308,
+    0x37683C: 13308,
+    0x376858: 13308,
+    0x376894: 13296,
+    0x376898: 13300,
+    0x3768A4: 13304,
+    0x37691C: 12440,
+    0x37692C: 13312,
+    0x376930: 13300,
+    0x376AF0: 13308,
+    0x376AF4: 13312,
+    0x376B80: 13308,
+    0x376B84: 13312,
+    0x376C30: 12440,
+    0x376C7C: 8568,
+    0x376C8C: 7344,
+    0x376FB8: 12440,
+    0x377004: 8568,
+    0x377014: 7344,
+    0x377334: 12440,
+    0x377380: 8568,
+    0x377390: 7344,
+    0x377824: 12440,
+    0x3779F0: 12440,
+    0x377A70: 8568,
+    0x377A80: 7344,
+    0x37809C: 8568,
+    0x3780AC: 7344,
+    0x378200: 12440,
+    0x3783E0: 12440,
+    0x3785E0: 13296,
+    0x378648: 13296,
+    0x378654: 13308,
+    0x37871C: 13300,
+    0x378734: 13304,
+    0x3787B0: 13300,
+    0x378848: 13308,
+    0x378914: 13308,
+    0x378930: 13308,
+    0x37896C: 13296,
+    0x378970: 13300,
+    0x37897C: 13304,
+    0x3789F4: 12440,
+    0x378A04: 13300,
+    0x378B74: 13296,
+    0x378B88: 13308,
+    0x378B8C: 13312,
+    0x378BF8: 12440,
+    0x378C44: 8568,
+    0x378C54: 7344,
+    0x378F80: 12440,
+    0x378FCC: 8568,
+    0x378FDC: 7344,
+    0x3792FC: 12440,
+    0x379348: 8568,
+    0x379358: 7344,
+    0x3797EC: 12440,
+    0x3799B8: 12440,
+    0x379A38: 8568,
+    0x379A48: 7344,
+    0x379B7C: 8568,
+    0x379B8C: 7344,
+    # Construct and destroy all seven knockout rows (AddChild loops are in WEEKEND_GRID).
+    0x376C94: 7,
+    0x37701C: 7,
+    0x377398: 7,
+    0x3776BC: 7,
+    0x377888: 7,
+    0x377A88: 7,
+    0x3780B4: 7,
+    0x378C5C: 7,
+    0x378FE4: 7,
+    0x379360: 7,
+    0x379684: 7,
+    0x379850: 7,
+    0x379A50: 7,
+    0x379B94: 7,
+    # TV starting grid: two additional 2072-byte entries before the trailing controls.
+    0x3696A4: 60928,
+    0x3696E8: 60064,
+    0x369708: 60920,
+    0x36B3FC: 60064,
+    0x36B464: 60064,
+    0x36B904: 60064,
+    0x36B998: 60920,
+    0x36B9B4: 60064,
+    0x38591C: 56808,
+    0x385AAC: 52052,
+    0x385C40: 55008,
+    0x385C50: 56808,
+    0x385C60: 57968,
+    0x385C64: 51784,
+    0x385C88: 53512,
+    0x385C8C: 55008,
+    0x385CA0: 52320,
+    0x385CC0: 56808,
+    0x385CCC: 57968,
+    0x385D10: 52052,
+    0x385D14: 53512,
+    0x385D38: 52320,
+    0x385D44: 51784,
+    0x385E40: 52320,
+    0x386148: 50928,
+    0x3861D4: 55008,
+    0x386214: 51784,
+    0x38625C: 57968,
+    0x386490: 52052,
+    0x386508: 51784,
+    0x386554: 53512,
+    0x386650: 51784,
+    0x386688: 53512,
+    0x3866D4: 55008,
+    0x386720: 57968,
+    0x3867B4: 52052,
+    0x38692C: 50928,
+    0x386C20: 53512,
+    0x386CD8: 55008,
+    0x386D98: 60040,
+    0x3875F0: 51784,
+    0x387600: 52052,
+    0x387610: 52320,
+    0x387620: 53512,
+    0x387630: 55008,
+    0x387640: 56808,
+    0x387644: 57968,
+    0x387688: 60040,
+    0x387BCC: 60040,
+    0x387BE8: 57968,
+    0x387BF8: 56808,
+    0x387CC0: 55008,
+    0x387CD0: 53512,
+    0x387DAC: 52320,
+    0x387E70: 52052,
+    0x387E8C: 51784,
+    0x387EA8: 50928,
+    0x387ED8: 49728,
+    0x387EE8: 47656,
+    0x388158: 55008,
+    0x3881D0: 52052,
+    0x388200: 52320,
+    0x388258: 60040,
+    0x388274: 57968,
+    0x388284: 56808,
+    0x38834C: 55008,
+    0x38835C: 53512,
+    0x388438: 52320,
+    0x3884FC: 52052,
+    0x388518: 51784,
+    0x388534: 50928,
+    0x388564: 49728,
+    0x388574: 47656,
+    0x3887D8: 55008,
+    0x388850: 52052,
+    0x388880: 52320,
+    0x3888D8: 60040,
+    0x3888F4: 57968,
+    0x388904: 56808,
+    0x3889CC: 55008,
+    0x3889DC: 53512,
+    0x388AB8: 52320,
+    0x388B7C: 52052,
+    0x388B98: 51784,
+    0x388BB4: 50928,
+    0x388BE4: 49728,
+    0x388BF4: 47656,
+    0x388E58: 55008,
+    0x388ED0: 52052,
+    0x388F00: 52320,
+    0x389160: 50928,
+    0x38917C: 51784,
+    0x38918C: 52052,
+    0x38919C: 52320,
+    0x3891AC: 53512,
+    0x3891BC: 55008,
+    0x3891CC: 56808,
+    0x3891DC: 57968,
+    0x3891E0: 60040,
+    0x389298: 60040,
+    0x389510: 50928,
+    0x38952C: 51784,
+    0x38953C: 52052,
+    0x38954C: 52320,
+    0x38955C: 53512,
+    0x38956C: 55008,
+    0x38957C: 56808,
+    0x38958C: 57968,
+    0x389590: 60040,
+    0x389648: 60040,
+    0x389A70: 49728,
+    0x389A80: 47656,
+    0x389BC4: 49728,
+    0x389BD4: 47656,
+    # Grid widget construction and destruction (AddChild loops are in WEEKEND_GRID).
+    0x387EF0: 24,
+    0x38857C: 24,
+    0x388BFC: 24,
+    0x388F54: 24,
+    0x389304: 24,
+    0x389A88: 24,
+    0x389BDC: 24,
+    0x369484: 0x6A68,
+    0x3694C0: 0x6708, 0x36B81C: 0x6708, 0x36B880: 0x6708,
+    0x36BE18: 0x6708, 0x36BF30: 0x6708,
+    0x3694E0: 0x6A60, 0x36BF18: 0x6A60,
+    0x37C4EC: 0x65C8, 0x37C9E0: 0x65C8, 0x37CF68: 0x65C8,
+    0x37D2C8: 0x65C8, 0x37D520: 0x65C8, 0x37D76C: 0x65C8, 0x37D9B8: 0x65C8,
+    # Page start, visible row count, render loops and constructors.
+    0x37BA74: 12, 0x37BAA4: 12, 0x37BD74: 12, 0x37C04C: 12,
+    0x37CE90: 12, 0x37CF60: 12, 0x37D1F0: 12, 0x37D2C0: 12,
+    # Destructors walk the widget array backwards.
+    0x37D594: 12, 0x37D7E0: 12, 0x37DA2C: 12,
+    0x37D57C: 0x6120, 0x37D7C8: 0x6120, 0x37DA14: 0x6120,
+    0x37D58C: 0x5908, 0x37D7D8: 0x5908, 0x37DA24: 0x5908,
+    # Last page index = ((count - 1) * 0xAAAAAAAB) >> 35.
+    0x37CA04: 0xAAAA, 0x37CA0C: 0xAAAB,
+}
+
+# Weekend field size and knockout rules: pc -> (20-car value, 24-car value); stock ELF is 22-car.
+WEEKEND_GRID = {
+    0x600664: (20, 24), 0x60068C: (15, 17), 0x6007AC: (20, 24), 0x600848: (19, 23),
+    0x60BB84: (19, 23), 0x60BBE0: (20, 24), 0x60BCF8: (19, 23),
+    0x5FEC64: (20, 24), 0x5FECCC: (20, 24), 0x5FF3B0: (20, 24), 0x5FF3E4: (20, 24), 0x5FF400: (20, 24),
+    # Qualifying classification pages: 20-car 10+10 (P1-10, P11-20); 22-car 10+12; 24-car 12+12.
+    0x375274: (9, 11), 0x37540C: (9, 11), 0x374F00: (19, 23), 0x374F08: (10, 12),
+    # Eliminated drivers, zero based, plus Q1/Q2 knockout AddChild loops (5 / 6 / 7 rows).
+    0x376AE8: (15, 17), 0x376AEC: (19, 23), 0x376B7C: (14, 16), 0x376888: (5, 7), 0x378960: (5, 7), 0x378B84: (14, 16),
+    0x3AD21C: (15, 17), 0x3B0CC4: (15, 17),
+    0x3777F4: (5, 7), 0x3779C0: (5, 7), 0x3797BC: (5, 7), 0x379988: (5, 7),
+    # TV grid visibility, animation, and AddChild loops (20 / 22 / 24 cars).
+    0x385AF4: (20, 24), 0x386BA8: (19, 23), 0x386C14: (19, 23), 0x3879AC: (20, 24),
+    0x389098: (20, 24), 0x389448: (20, 24),
+    # World Championship CSeasonStats init (sub_00247A04): drivers & teams loops (20/10, 22/11, 24/12).
+    0x247A58: (20, 24), 0x247A60: (0x50, 0x60), 0x247AC8: (20, 24), 0x247B94: (20, 24),
+    0x247BCC: (10, 12), 0x247C98: (10, 12),
+    # Career initial CSeasonStats setup (sub_002558B8): drivers+player & teams loops.
+    0x255940: (21, 25), 0x255948: (0x54, 0x64), 0x2559B0: (20, 24), 0x255A84: (20, 24),
+    0x255AFC: (10, 12), 0x255BC8: (10, 12),
+    # Career end-of-season CSeasonStats rollover (sub_00255DD4): 1-based rank loops (1..N+1 drivers, 1..T teams).
+    0x255DF4: (21, 25), 0x255DFC: (0x54, 0x64), 0x255E78: (22, 26), 0x255F48: (22, 26),
+    0x255FAC: (11, 13), 0x256120: (11, 13),
+    # Career GP / RaceWeekend entry-list builders (sub_0025CDE0, sub_002AFE20): participant counts & team/driver loops.
+    0x25CF40: (20, 24), 0x25CF80: (19, 23), 0x25D240: (10, 12), 0x25D2B8: (20, 24), 0x25D388: (10, 12),
+    0x2AFF88: (20, 24), 0x2AFFC0: (19, 23), 0x2B02D0: (10, 12), 0x2B0348: (20, 24), 0x2B0404: (10, 12),
+    # Career standings/news driver count (sub_00277310) & Career driver market finish-position clamps (0x2A45D0..0x2A5008).
+    0x277370: (21, 25), 0x2778E0: (20, 24),
+    0x2A4600: (20, 24), 0x2A460C: (20, 24), 0x2A46BC: (20, 24), 0x2A4768: (20, 24),
+    0x2A4CCC: (20, 24), 0x2A4E54: (20, 24), 0x2A4EE0: (20, 24),
+    0x2A4F40: (21, 25), 0x2A4FA0: (21, 25), 0x2A5008: (21, 25),
+}
+
+IMM_OVERRIDES = {
+    # Weekend results: put 24 x 28 bytes plus count after the session state. Keep save I/O sizes unchanged.
+    0x2475D4: 0x2050,
+    0x24767C: 0x2050,
+    0x2476AC: 0x2050,
+    0x24773C: 0x2050,
+    # Career GP entry-list vector reserve capacity (sub_0025CDE0, sub_002AFE20): 22*24 (0x210) -> 26*24 (0x270).
+    0x25D6D8: 0x270, 0x25D798: 0x270, 0x2B0908: 0x270, 0x2B09C8: 0x270,
+    0x5FD548: 0x1DA0,
+    0x5FE954: 0x1DA0,
+    0x5FEF98: 0x1DA0,
+    0x60074C: 0x1DA0,
+    0x602C08: 0x1DA0,
+    0x602C68: 0x1DA8,
+    0x603998: 0x1DA8,
+    0x603BDC: 0x1DA0,
+    0x60509C: 0x1DA0,
+    0x6051B8: 0x1DA0,
+    0x6092A8: 0x1DA0,
+    0x6093B8: 0x1DA0,
+    0x6094B0: 0x1DA0,
+    0x6095C0: 0x1DA0,
+    0x609864: 0x1DA0,
+    0x609CC4: 0x1DA0,
+    0x60B888: 0x1DA0,
+    0x60B8D4: 0x1DA8,
+    0x60BE18: 0x1DA0,
+    0x60C6D8: 0x1DA0,
+    0x60C968: 0x1DA0,
+    0x60C990: 0x1DA0,
+    0x60C994: 0x1DA8,
+    0x60DE48: 0x1DA0,
+    0x60E0F0: 0x1DA0,
+    0x60E3B8: 0x1DA0,
+    0x60E6C4: 0x1DA0,
+    0x60EAF4: 0x1DA0,
+    0x60EF3C: 0x1DA0,
+    0x60DEA0: 0x17,
+    0x60E148: 0x17,
+    0x60EB50: 0x17,
+    0x60EF98: 0x17,
+    0x60DF00: 0x2A4,
+    0x60E1A8: 0x2A4,
+    0x60EBAC: 0x2A4,
+    0x60EFF4: 0x2A4,
+    # Position text caches its last value. 23 is a real position on expanded grids.
+    0x3AE220: 27, 0x3AE29C: 27,
+    # Pit crew texture pairs at +0xCAD0. The next vector starts at +0xCB30,
+    # leaving room for 12 x 8 bytes. Clear and release all twelve pairs.
+    0x317784: 11, 0x3179B8: 11,
+    0x3171A0: 96, 0x317378: 96, 0x317550: 96,
+    0x3171B0: 12, 0x317388: 12, 0x317560: 12,
+    # PitCrewManager: bump alloc 0xCB50 -> 0xCF60 (sub_003473D8), relocate pit_matrix[11] from
+    # +0xC810 (-0x37F0) to +0xCC00 (-0x3400, 64-byte aligned, fits 13 x 64 B -> 0xCC00..0xCF3F),
+    # and init 12 identity matrices in ctors (sub_003176E0 / sub_00317914).
+    0x3473F8: 0xCF60,
+    0x316244: -0x3400, 0x316404: -0x3400, 0x3169B4: -0x3400,
+    0x3177D4: -0x3400, 0x317A08: -0x3400, 0x317C54: -0x3400,
+    0x317800: 0x0C, 0x317A34: 0x0C,
+    # Finish sequence: the 22 x 48-byte records at +0x10 end at the
+    # selection vector (+0x430). Keep the vector and flags in place.
+    # Both factories reserve +0x470..+0x94f for 26 records.
+    0x36A624: 0x950, 0x36ABA8: 0x950,
+    0x3B7848: 0x470, 0x3B79D4: 0x470,
+    0x3B7864: 25, 0x3B79F0: 25,  # inclusive constructor countdown
+    0x3B5EB0: 0x470, 0x3B64E4: 0x470, 0x3B6990: 0x470,
+    0x3B6E98: 0x470, 0x3B6FE4: 0x470, 0x3B70BC: 0x470,
+    0x3B7788: 0x470,
+    # Expanded commentary rule object: keep the speech channel at +0x194
+    # and move the three per-car arrays into new storage for 26 entries each.
+    0x6536C0: 0x320, 0x6539F4: 0x320,
+    0x6607EC: 0x1C0, 0x660A70: 0x1C0, 0x661C48: 0x1C0,
+    0x661CEC: 0x1C0, 0x661F44: 0x1C0, 0x662170: 0x1C0,
+    0x6607E8: 0x230, 0x660AAC: 0x230, 0x661C9C: 0x230,
+    0x661CF8: 0x230, 0x661F40: 0x230, 0x66216C: 0x230,
+    0x6607F0: 0x2A0, 0x661F48: 0x2A0, 0x662174: 0x2A0,
+    # TrackLogic allocation (sub_00141678): 0x1C50 -> 0x1E00 (+432 B tail for controller_type[26] & teams[13])
+    0x141BE0: 0x1E00,
+    # TrackLogic controller_type[22] (+0x1A5C) -> tail (+0x1C50, 26 x 4 B = 0x68 -> 0x1C50..0x1CB7)
+    0x0C4A28: 0x1C50, 0x0C4B14: 0x1C50, 0x0C4BDC: 0x1C50, 0x0C4D24: 0x1C50,
+    0x0E0C5C: 0x1C50, 0x0E2074: 0x1C50, 0x0FAF3C: 0x1C50, 0x0FB12C: 0x1C50,
+    0x0FE740: 0x1C50, 0x0FEABC: 0x1C50, 0x0FFA60: 0x1C50, 0x0FFD24: 0x1C50,
+    0x1087D4: 0x1C50, 0x10D4C4: 0x1C50, 0x10E90C: 0x1C50, 0x10ECAC: 0x1C50,
+    0x1126F8: 0x1C50, 0x11292C: 0x1C50, 0x112A38: 0x1C50, 0x112B34: 0x1C50,
+    0x112CC4: 0x1C50, 0x1152B8: 0x1C50, 0x11F7E8: 0x1C50, 0x12017C: 0x1C50,
+    0x120208: 0x1C50, 0x120B80: 0x1C50, 0x122994: 0x1C50, 0x122E3C: 0x1C50,
+    0x1230F4: 0x1C50, 0x123494: 0x1C50, 0x12397C: 0x1C50, 0x125A3C: 0x1C50,
+    0x125D6C: 0x1C50, 0x129B54: 0x1C50, 0x129DA0: 0x1C50, 0x12A2F8: 0x1C50,
+    0x12ACF4: 0x1C50, 0x12AF40: 0x1C50, 0x12B498: 0x1C50, 0x12D8B4: 0x1C50,
+    0x12DD6C: 0x1C50, 0x12E250: 0x1C50, 0x130C2C: 0x1C50, 0x134880: 0x1C50,
+    0x135384: 0x1C50, 0x136094: 0x1C50, 0x13715C: 0x1C50, 0x137910: 0x1C50,
+    0x145ADC: 0x1C50, 0x145E5C: 0x1C50, 0x1470E0: 0x1C50, 0x147E58: 0x1C50,
+    0x153A00: 0x1C50, 0x153B84: 0x1C50, 0x368EC0: 0x1C50, 0x4C699C: 0x1C50,
+    # TrackLogic teams[11] (+0x1AC8) -> tail (+0x1CC0, 13 x 12 B = 0x9C -> 0x1CC0..0x1D5B)
+    0x0C11B4: 0x1CC0, 0x0C1764: 0x1CC0, 0x0C524C: 0x1CC0, 0x0C54F8: 0x1CC0,
+    0x0C630C: 0x1CC0, 0x0C6EB8: 0x1CC0, 0x0C7A64: 0x1CC0, 0x0C8940: 0x1CC0,
+    0x0C9730: 0x1CC0, 0x0CB238: 0x1CC0, 0x0CCB88: 0x1CC0, 0x0CCEDC: 0x1CC0,
+    0x0CD438: 0x1CC0,
+    # TrackLogic sorted_car_ids header (+0x44 count) -> tail (+0x1D5C, paired with ids[26] at +0x1D60..+0x1DC7)
+    0x0C87B4: 0x1D5C, 0x0C95A4: 0x1D5C, 0x0CCCEC: 0x1D5C, 0x0CD03C: 0x1D5C,
+    0x137E88: 0x1D5C, 0x1386A8: 0x1D5C,
+    # TrackLogic sorted_car_ids[22] (+0x48) -> tail (+0x1D60, 26 x 4 B = 0x68 -> 0x1D60..0x1DC7)
+    0x0D1238: 0x1D60, 0x138724: 0x1D60, 0x139080: 0x1D60,
+    # TrackLogic teams ctors/dtors (11 -> 12) and team-table loop bounds (11 -> 12)
+    0x0C632C: 0x0C, 0x0C6ED8: 0x0C, 0x0C7A84: 0x0C,   # dtors sub_000C5DEC/C6998/C7544
+    0x0C88AC: 0x0C, 0x0C969C: 0x0C,                     # ctors sub_000C8650/C9440
+    0x0C1204: 0x0C,                                     # sub_000C11B4
+    0x0C17A8: 0x0C, 0x0C17FC: 0x0C,                     # sub_000C175C
+    0x0C529C: 0x0C, 0x0C536C: 0x0C, 0x0C5404: 0x0C, 0x0C5428: 0x0C,  # sub_000C51E8
+    0x0C5560: 0x0C, 0x0C563C: 0x0C,                     # sub_000C5434
+    0x0CB680: 0x0C, 0x0CB850: 0x0C,                     # sub_000CB0E4
+    # HUD Manager (sub_003692C4): 0x5BA8 -> 0xB440 (tail holds 24 x 944 B = 0x5880 starting at hud+0x5BB0, r28+0x5828)
+    0x369B2C: 0xB440, 0x369BC0: 0xB440,
+    # HUD Manager 22 x 944 B array (+0x118 -> +0x5828, 22 -> 24, 0x15 -> 0x17, 0x5120 -> 0x5880, 0x4D70 -> 0x54D0)
+    0x3BAA10: 0x5828,
+    0x3BB6BC: 0x5828, 0x3BB6CC: 0x18, 0x3BB718: 0x5828,
+    0x3BC7C0: 0x17, 0x3BC820: 0x5828, 0x3BC8C8: 0x5828, 0x3BC92C: 0x18,
+    0x3BCAB0: 0x17, 0x3BCB10: 0x5828, 0x3BCBB8: 0x5828, 0x3BCC1C: 0x18,
+    0x3BCE14: 0x5828, 0x3BCE9C: 0x5828, 0x3BCEAC: 0x5880, 0x3BCEBC: 0x54D0, 0x3BCEC4: 0x18, 0x3BCF9C: 0x5828,
+    0x3BD198: 0x5828, 0x3BD220: 0x5828, 0x3BD230: 0x5880, 0x3BD240: 0x54D0, 0x3BD248: 0x18, 0x3BD320: 0x5828,
+    0x3BD51C: 0x5828, 0x3BD5A4: 0x5828, 0x3BD5B4: 0x5880, 0x3BD5C4: 0x54D0, 0x3BD5CC: 0x18, 0x3BD6A4: 0x5828,
+    0x3BD824: 0x5828, 0x3BD84C: 0x5880, 0x3BD85C: 0x54D0, 0x3BD864: 0x18,
+    0x3BD974: 0x5828, 0x3BD99C: 0x5880, 0x3BD9AC: 0x54D0, 0x3BD9B4: 0x18,
+    # TrackTbf alloc (sub_00141678): 0x18E0 -> 0x1D00 (tail holds pitstop[13], ingarage[26], pitbox[13], garage_spline_idx[26], car_grid_field[26])
+    0x141B18: 0x1D00, 0x142128: 0x1D00,
+    # TrackTbf pitstop[13] (+0x14 -> +0x18E0, 13 x 4 B = 52 B)
+    0x0E712C: 0x18E0, 0x0E7A24: 0x18E0, 0x316104: 0x18E0,
+    # TrackTbf ingarage[26] (+0x40 -> +0x1920, 26 x 4 B = 104 B)
+    0x0E7130: 0x1920, 0x0E7A28: 0x1920,
+    # TrackTbf pitbox[13] (+0x15E0 -> +0x19A0, 13 x 48 B = 0x270, 32-byte aligned for vmx::lvx)
+    0x0DD76C: 0x19A0, 0x0EC31C: 0x19A0, 0x0EE5B0: 0x19A0, 0x0EF7CC: 0x19A0,
+    0x0EFD70: 0x19A0, 0x0EFEEC: 0x19A0, 0x0F02E4: 0x19A0, 0x0F03F4: 0x19A0,
+    0x0F06A4: 0x19A0, 0x0F1548: 0x19A0, 0x0F1834: 0x19A0, 0x15104C: 0x19A0,
+    0x1510A0: 0x19A0, 0x151AB0: 0x19A0, 0x151B38: 0x19A0, 0x151C58: 0x19A0,
+    0x151D40: 0x19A0, 0x152020: 0x19A0, 0x1524F4: 0x19A0, 0x3161F4: 0x19A0,
+    # TrackTbf garage_spline_idx[26] (+0x17F0 -> +0x1C10, 26 x 2 B = 52 B)
+    0x150988: 0x1C10, 0x151F78: 0x1C10,
+    # TrackTbf car_grid_field[26] (+0x181C -> +0x1C50, 26 x 4 B = 104 B)
+    0x124D98: 0x1C50,
+    # Session (0x101108A4) allocation (sub_001C4368): 0x524 -> 0xA60 (tail holds listA[26] @ +0x530, listB[26] @ +0x7B0)
+    0x1C43FC: 0xA60,
+    # Session + 0xE0 (listA base) -> +0x530 (addi + lwz)
+    0x0C8B28: 0x530, 0x0C9918: 0x530, 0x1C0C88: 0x530, 0x1C0D54: 0x530,
+    0x1C2460: 0x530, 0x1C41B4: 0x530, 0x1C4498: 0x530, 0x24A154: 0x530,
+    0x1416C0: 0x530, 0x1C2530: 0x530, 0x1C3194: 0x530, 0x1C384C: 0x530,
+    0x1C401C: 0x530, 0x1C47F0: 0x530, 0x2476FC: 0x530, 0x3539FC: 0x530,
+    0x61EC6C: 0x530, 0x61FC50: 0x530, 0x6210D4: 0x530, 0x6215DC: 0x530,
+    0x6218C8: 0x530,
+    # Session + 0xE4 (listA.entries) -> +0x534 (addi)
+    0x0C054C: 0x534, 0x0CD520: 0x534, 0x0CD59C: 0x534, 0x0D3CA8: 0x534,
+    0x1C1158: 0x534, 0x1C1300: 0x534, 0x1C1368: 0x534, 0x1C15C0: 0x534,
+    0x1C2558: 0x534, 0x1C2650: 0x534, 0x1C26B0: 0x534, 0x1C30E4: 0x534,
+    0x1C3714: 0x534, 0x1C3EF8: 0x534, 0x1C43D0: 0x534, 0x1C46FC: 0x534,
+    0x200528: 0x534, 0x200554: 0x534, 0x2007E8: 0x534, 0x200810: 0x534,
+    0x2115B0: 0x534, 0x211660: 0x534, 0x247F74: 0x534, 0x2480AC: 0x534,
+    0x248130: 0x534, 0x248274: 0x534, 0x2EB9C8: 0x534, 0x2EBDB8: 0x534,
+    0x317B84: 0x534, 0x3483C4: 0x534, 0x351EE0: 0x534, 0x3535E4: 0x534,
+    0x365168: 0x534, 0x36FE58: 0x534, 0x370510: 0x534, 0x37CAE8: 0x534,
+    0x37EF68: 0x534, 0x5ECE6C: 0x534, 0x6031CC: 0x534, 0x60D3FC: 0x534,
+    0x6185B0: 0x534, 0x6189E0: 0x534, 0x61EC20: 0x534, 0x61FC0C: 0x534,
+    0x61FCF4: 0x534, 0x62090C: 0x534, 0x6210A8: 0x534, 0x62156C: 0x534,
+    0x6216A8: 0x534,
+    # Session + 0x2F4 (listA.count direct) -> +0x7A4 (lwz/stw)
+    0x1C0BE8: 0x7A4, 0x1C0BF8: 0x7A4, 0x1C0C04: 0x7A4, 0x1C0C14: 0x7A4,
+    0x1C4304: 0x7A4, 0x1C45E8: 0x7A4,
+    # Session + 0x2F8 (listB base) -> +0x7B0 (addi)
+    0x1C23F8: 0x7B0, 0x1C4288: 0x7B0, 0x1C456C: 0x7B0, 0x3BA994: 0x7B0,
+    0x3BAE3C: 0x7B0, 0x3BB530: 0x7B0, 0x3BB9A8: 0x7B0, 0x3BBA78: 0x7B0,
+    0x3BBD68: 0x7B0, 0x3BC170: 0x7B0, 0x3DA29C: 0x7B0,
+    # Session + 0x2FC (listB.entries) -> +0x7B4 (addi)
+    0x1C1050: 0x7B4, 0x1C117C: 0x7B4, 0x1C12C4: 0x7B4, 0x1C132C: 0x7B4,
+    0x1C184C: 0x7B4, 0x1C2568: 0x7B4, 0x1C2654: 0x7B4, 0x1C26B8: 0x7B4,
+    0x1C4398: 0x7B4, 0x3BA9F4: 0x7B4, 0x3BAE40: 0x7B4, 0x3BB5B8: 0x7B4,
+    0x3BB6F8: 0x7B4, 0x3BB9BC: 0x7B4, 0x5ED378: 0x7B4, 0x616FCC: 0x7B4,
+    # Session + 0x50C (listB.count direct) -> +0xA24 (lwz/stw)
+    0x1C0BEC: 0xA24, 0x1C0BFC: 0xA24, 0x1C0C08: 0xA24, 0x1C0C18: 0xA24,
+    0x1C4300: 0xA24, 0x1C45E4: 0xA24,
+    # EntryList.entries + 528 (count) -> +624 (lwz/stw + sub_1C15B0 tmp end ptr)
+    0x0C0554: 624, 0x0CD528: 624, 0x0CD5A8: 624, 0x0D3CB0: 624,
+    0x1C1174: 624, 0x1C1190: 624, 0x1C1618: 624, 0x1C28B8: 624, 0x1C28D0: 624,
+    0x200538: 624, 0x20055C: 624, 0x2006A4: 624, 0x2007F8: 624, 0x200818: 624,
+    0x200998: 624, 0x2115B8: 624, 0x211668: 624, 0x2EB9D8: 624, 0x2EBDC0: 624,
+    0x317B8C: 624, 0x3483F0: 624, 0x351F10: 624, 0x352070: 624, 0x353618: 624,
+    0x36517C: 624, 0x36FE68: 624, 0x370520: 624, 0x37CAF0: 624, 0x37EF70: 624,
+    0x5ECE74: 624, 0x6031D4: 624, 0x60D404: 624, 0x6185B8: 624, 0x6189E8: 624,
+    0x620914: 624,
+    0x1C11F0: 624, 0x1C1204: 624, 0x1C292C: 624, 0x1C2940: 624,
+    0x3BAF04: 624, 0x3BAFBC: 624, 0x3BB074: 624, 0x3BB12C: 624, 0x3BB1E4: 624,
+    0x3BB29C: 624, 0x3BB354: 624, 0x3BB40C: 624, 0x5ED3A4: 624, 0x5ED798: 624,
+    0x5ED884: 624, 0x616FF8: 624, 0x617174: 624,
+    0x1C1628: 624,
+    # EntryList + 532 (count from list base) -> +628 (lwz)
+    0x0C8B3C: 628, 0x0C992C: 628,
+    0x3BA9BC: 628, 0x3BAE4C: 628, 0x3BB54C: 628, 0x3BB9B0: 628, 0x3BBA80: 628,
+    0x3BBD74: 628, 0x3BC178: 628,
+    # sub_1C15B0 copy loop end ptr: 552 (23*24) -> 648 (27*24)
+    0x1C1784: 648,
+    # Session listA/listB ctor/dtor/search loop bounds: 22 -> 26
+    0x1C12EC: 26, 0x1C1310: 26, 0x1C1354: 26, 0x1C1378: 26,
+    0x1C25A4: 26,
+    0x1C4218: 26, 0x1C4294: 26,
+    0x1C43BC: 26, 0x1C43E0: 26,
+    0x1C44FC: 26, 0x1C4578: 26,
+    # CarPool (0x100DB5F4) init params in sub_00141678: max_cars 22 -> 26, max_rigid_bodies 550 -> 650
+    0x141978: 26, 0x141F88: 26,
+    0x141998: 650, 0x141FA8: 650,
+    # All 9 per-car bitmap object pools: capacity 22 -> 26 (still <= 32, 1 bitmap word)
+    0x0DC33C: 26,   # 0x100DB3BC (sub_0DC0F4)
+    0x0F2394: 26,   # 0x100DB460 (sub_0F1B74)
+    0x0FBD6C: 26,   # 0x100DB480 & 0x100DB490 (sub_0FBA64 / sub_0FB8C4)
+    0x1043C8: 26,   # 0x100DB4E8 (sub_104180)
+    0x107FA0: 26,   # 0x100DB4F8 (sub_107D6C)
+    0x129254: 26,   # 0x100DB64C (sub_11ED34, 448 B CarVisual)
+    0x145254: 26,   # 0x100DE2B8 (sub_14500C)
+    0x15A3E8: 26,   # 0x100DE2FC (sub_15A1A0)
+    # Audio Manager (0x10C3D5D0) alloc (sub_00011110): 0x130 -> 0x1C0 (tail holds cars[26] @ +0x130, count stays @ +0x90)
+    0x0116D0: 0x1C0,
+    # Audio Manager cars[22] (+0x38) -> tail (+0x130)
+    0x4BA77C: 0x130, 0x4BA7C4: 0x130, 0x4BA828: 0x130, 0x4BB0B8: 0x130,
+    0x4BB550: 0x130, 0x4BBA34: 0x130, 0x4BC908: 0x130, 0x4BCBD0: 0x130,
+    0x4BE818: 0x130, 0x4BECB0: 0x130, 0x4BF1E4: 0x130, 0x4BF940: 0x130,
+    # Skidmark/wheel-trail emitter config (sub_0031BD48): 88 (22 x 4 wheels) -> 104 (26 x 4 wheels)
+    0x31BDCC: 104,
+    # sub_0016C168 loop bound: 22 -> 26
+    0x16C638: 0x1A,
+    # TrackLogic + 320 (race-order car_ids list): alloc 0x78 -> 0x100, relocate {u32 count; u32 car_ids[26]} +0x4 -> +0x80
+    # (avoids colliding with floats at +0x60..+0x77; +0x80..+0xEB < 0x100)
+    0x0C8C68: 0x100, 0x0C9A58: 0x100,
+    0x134450: 0x80, 0x134558: 0x80, 0x1351FC: 0x80, 0x135324: 0x80,
+    0x136034: 0x80, 0x136EC4: 0x80, 0x137D48: 0x80,
+    # Relocated 0x100DB674 (via TOC[0x0070982C]): 26x8 B header @ +0x00, 26x504 B structs @ +0x100 (+0xB0 -> +0x100)
+    # (excludes 0x13443C/134468/13453C/134550 replay snapshot 0xB0 packet sizes; never touches TOC[0x00709888] float)
+    0x1335F4: 0x100, 0x134158: 0x100, 0x134188: 0x100, 0x1346DC: 0x100,
+    0x134914: 0x100, 0x134998: 0x100, 0x134CFC: 0x100, 0x134D74: 0x100,
+    0x134EC0: 0x100, 0x136F74: 0x100, 0x13732C: 0x100, 0x137508: 0x100,
+    0x137BE8: 0x100, 0x137BF0: 0x100, 0x137E00: 0x100, 0x137FC8: 0x100,
+    0x138078: 0x100, 0x138084: 0x100, 0x138114: 0x100, 0x138120: 0x100,
+    0x1381B8: 0x100, 0x1386EC: 0x100, 0x138844: 0x100, 0x138970: 0x100,
+    0x1389A0: 0x100, 0x138FC4: 0x100, 0x13919C: 0x100, 0x13925C: 0x100,
+    0x1392F8: 0x100, 0x139354: 0x100, 0x139400: 0x100, 0x1394A8: 0x100,
+    # sub_001352AC & sub_00135FC8 scratchpad (0x10CE1000, 16 KB) quicksort arrays:
+    # keys[26] @ +0x000..+0x33F; perm[26] +0x2C0 -> +0x400; stack +0x2EC -> +0x440; inv_perm[26] +0x346 -> +0x4C0; swap_tmp +0x374 -> +0x500
+    0x1352CC: 0x400, 0x135750: 0x400, 0x13575C: 0x400,
+    0x135FE8: 0x400, 0x1368B0: 0x400, 0x1368BC: 0x400,
+    0x135328: 0x440, 0x136038: 0x440,
+    0x13556C: 0x4C0, 0x135D18: 0x4C0, 0x136CF8: 0x4C0, 0x136D08: 0x4C0,
+    0x135D7C: 0x500, 0x135D9C: 0x500, 0x136D64: 0x500, 0x136D84: 0x500,
+    0x13531C: 0x1A,  0x13602C: 0x1A,
+    # 0x100DB65C[1] (sub_0013346C / sub_001476F8): alloc 0x11C -> 0x300;
+    # Array 0 stays @ +0x000..+0x06B (26 ptrs); relocate Array 1 (+0x5C -> +0x140) and Array 2 (+0xB8 -> +0x1C0)
+    0x1334BC: 0x300,
+    0x1334D8: 0x140, 0x147704: 0x140,
+    0x1334DC: 0x1C0, 0x14774C: 0x1C0,
+}
 # the job manager's waits: they only poll counters the SPUs write (0x5512B4: fn 0x55127C, the wait for every job of a
 # queue, 3% of the main thread's busy time spinning at 4 CPUs before it blocked too)
 SPIN_LOOPS = {0x551228, 0x5513BC, 0x5512B4}
@@ -443,13 +1008,30 @@ class FuncGen:
 
     # ---------------------------------------------------------- translation
     def translate(self, a, w, m):
+        if a in WEEKEND_GRID and OUT.name == 'generated':
+            v20, v24 = WEEKEND_GRID[a]
+            s20 = self.translate(-1, (w & 0xffff0000) | (v20 & 0xffff), m)
+            s24 = self.translate(-1, (w & 0xffff0000) | (v24 & 0xffff), m)
+            stock = self.translate(-1, w, m)
+            return "switch ([](){ extern u32 extra_cars_count(); return extra_cars_count(); }()) { case 20: { " + s20 + " } break; case 24: { " + s24 + " } break; default: { " + stock + " } break; }"
+        if a in CLASSIFICATION_LAYOUT:
+            w = (w & 0xFFFF0000) | CLASSIFICATION_LAYOUT[a]
         d, s, ra, rb = RD(w), RS(w), RA(w), RB(w)
         r = lambda n: f"c.r[{n}]"  # noqa: E731
         rc_ = Rc(w)
 
         # ---- integer arithmetic (immediate)
+        # Grid scroll travels six paired rows on stock (22 cars), seven on 24 cars, five on 20 cars.
+        if a == 0x387978 and OUT.name == 'generated':
+            return "c.f[30].d = (double)(float)(c.f[30].d * c.f[0].d * ([](){ extern u32 extra_cars_count(); u32 n = extra_cars_count(); return n == 24 ? 7.0/6.0 : (n == 20 ? 5.0/6.0 : 1.0); }()));"
+        # Full-screen session monitor: compact only the expanded 128-byte row vector.
+        if a == 0x243480 and OUT.name == 'generated':
+            return "c.f[31].d = (double)(float)(c.f[31].d - c.f[0].d * (ld32(c.r[29]+8) - ld32(c.r[29]+4) > 22u*128u ? 0.91 : 1.0));"
         if m == "addi":
-            return f"c.r[{d}] = {self.ra0(w)} + {hx(SIMM(w))};"
+            if a == 0x232F44 and OUT.name == 'generated':
+                return f"c.r[{d}] = {self.ra0(w)} - ([](){{ extern u32 extra_cars_teams(); return (u64)(extra_cars_teams() + 1u); }}());"
+            imm = IMM_OVERRIDES.get(a, SIMM(w))
+            return f"c.r[{d}] = {self.ra0(w)} + {hx(imm)};"
         if m == "addis":
             return f"c.r[{d}] = {self.ra0(w)} + {hx(SIMM(w) << 16)};"
         if m in ("addic", "addic."):
@@ -460,7 +1042,7 @@ class FuncGen:
         if m == "mulli":
             return f"c.r[{d}] = (u64)((s64){r(ra)} * {SIMM(w)}ll);"
         if m in ("ori", "oris", "xori", "xoris"):
-            imm = UIMM(w) << (16 if m.endswith("s") else 0)
+            imm = IMM_OVERRIDES.get(a, UIMM(w)) << (16 if m.endswith("s") else 0)
             op = "|" if m.startswith("o") else "^"
             if m == "ori" and s == ra and imm == 0:
                 return ";"
@@ -472,7 +1054,15 @@ class FuncGen:
         # ---- compares
         if m in ("cmpi", "cmp", "cmpli", "cmpl"):
             f = CRFD(w)
-            other = hx(SIMM(w)) if m == "cmpi" else (hx(UIMM(w)) if m == "cmpli" else r(rb))
+            other = hx(IMM_OVERRIDES.get(a, SIMM(w))) if m == "cmpi" else (hx(UIMM(w)) if m == "cmpli" else r(rb))
+            if a == 0x3170E4 and m == "cmpi" and OUT.name == 'generated':
+                other = "([](){ extern u32 extra_cars_teams(); u32 t = extra_cars_teams(); return t > 12u ? 12u : t; }())"
+            elif a == 0x316274 and m == "cmpi" and OUT.name == 'generated':
+                other = "([](u32 arr){ extern u32 extra_cars_pit_crew_limit(u32); return extra_cars_pit_crew_limit(arr); }((u32)c.r[24]))"
+            elif a in (0x2024C0, 0x232DBC, 0x233D48, 0x234900, 0x235AE0, 0x236674, 0x239A44, 0x23C108, 0x23C26C, 0x23E4E8, 0x23E534) and m == "cmpli" and OUT.name == 'generated':
+                other = "([](){ extern u32 extra_cars_teams(); return extra_cars_teams() - 1u; }())"
+            elif a == 0x232F3C and m == "cmpli" and OUT.name == 'generated':
+                other = "([](){ extern u32 extra_cars_teams(); return extra_cars_teams(); }())"
             if m in ("cmpi", "cmp"):
                 if L(w):
                     return f"set_cr_cmp(c, {f}, (s64){r(ra)}, (s64){other});"
@@ -572,6 +1162,8 @@ class FuncGen:
         if m in LOAD_INT:
             size, signed, upd, idx = LOAD_INT[m]
             disp = DS(w) if m in ("ld", "ldu", "lwa") else SIMM(w)
+            if not idx:
+                disp = IMM_OVERRIDES.get(a, disp)
             ea = self.ea_x(w) if idx else self.ea_d(w, disp)
             fn = {1: "ld8", 2: "ld16", 4: "ld32", 8: "ld64"}[size]
             cast = {1: "s8", 2: "s16", 4: "s32"}.get(size) if signed else None
@@ -580,6 +1172,8 @@ class FuncGen:
         if m in STORE_INT:
             size, upd, idx = STORE_INT[m]
             disp = DS(w) if m in ("std", "stdu") else SIMM(w)
+            if not idx:
+                disp = IMM_OVERRIDES.get(a, disp)
             ea = self.ea_x(w) if idx else self.ea_d(w, disp)
             fn = {1: "st8", 2: "st16", 4: "st32", 8: "st64"}[size]
             cast = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[size]
@@ -1037,6 +1631,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["online"]:
         # ONLINE.BIN, the multiplayer executable the game exitspawns into (built as f1ce_online): another build
         # of the engine, so none of EBOOT's hook, probe or spin-loop addresses apply to it; its own are below
+        CLASSIFICATION_LAYOUT = {}
         OUT = ROOT / "generated_online"
         HOOKS = {0x139900: "car_tick_hook", 0xD6218: "wheel_update_hook",   # hle_physics.cpp: 60 fps shake filter
                  0x6C5464: "rain_droplet_hook"}   # hle_gfxopts.cpp (EBOOT 0x64F3F0, the same code)

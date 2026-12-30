@@ -39,6 +39,7 @@
 #include <random>
 #include <string>
 
+#include "extra_cars.h"
 #include "kernel.h"
 #include "overlay.h"
 #include "mods.h"
@@ -69,12 +70,12 @@ struct GridCar {
     const char* activated{};
     bool result_logged{};
 };
-std::array<GridCar, 22> grid{};
+std::array<GridCar, kMaxGridCars> grid{};
 u32 grid_track{};
 bool g_pen_pending_restore = false;
 bool g_pen_restore_engine_blown = false;
 bool g_grid_pending_restore = false;
-std::array<bool, 22> g_grid_restored_slots{};
+std::array<bool, kMaxGridCars> g_grid_restored_slots{};
 
 float ldf(u32 ea) { return std::bit_cast<float>(ld32(ea)); }
 void stf(u32 ea, float v) { st32(ea, std::bit_cast<u32>(v)); }
@@ -120,7 +121,7 @@ bool is_human_car(u32 car) {
     const u32 tl = ld32(0x100DB3B8);
     if (!tl) return false;
     const u32 slot = ld32(car + 0x6C);
-    if (slot < 22 && mem::readable(tl + 0x1A5C + 4 * slot, 4) && ld32(tl + 0x1A5C + 4 * slot) == 0)
+    if (slot < kMaxGridCars && mem::readable(tl + kTrackLogicCtrlOff + 4 * slot, 4) && ld32(tl + kTrackLogicCtrlOff + 4 * slot) == 0)
         return true;
     return false;
 }
@@ -172,12 +173,7 @@ float expected_segment_time(float p0, float p1) {
     return (dp * (float)track_length_m()) / 52.0f;
 }
 
-// Pit zone of a car (car +0x68, top 4 bits, set from the ground under it). A visit goes 6 -> 3 -> 2 -> 1 -> 5 -> 4 -> 6:
-//   6 = on the track in a race (7 = before the start / until it is on the racing track, 0 in other sessions),
-//   3 = entry road, 2 / 1 = pit lane, 5 / 4 = exit.
-// Up to 0.9 this code took 0 for the track and 3 for a stop in the box: no Drive-Through could be served, and after a
-// pit visit the deadline was never checked again. The box itself is the pit phase (car +0x68, bits 23-25): 4 = the car
-// stands in its box (set by 0x151640, with the time in +0x84), 7 = released.
+// Pit zone of a car (car +0x68, top 4 bits, set from the ground under it). A visit goes 6 -> 3 -> 2 -> 1 -> 5 -> 4 -> 6.
 u32 pit_zone(u32 car) { return pit::zone_of(ld32(car + 0x68)); }
 u32 pit_phase(u32 car) { return pit::phase_of(ld32(car + 0x68)); }
 using pit::in_lane;
@@ -640,10 +636,6 @@ void update_dt_progress(PPUContext& c, u32 car) {
     }
 }
 
-// F1CE_PENALTY_TEST (developer, scripted tests with F1CE_AI_DRIVE):
-//   1 = an unserved Drive-Through on the last lap (F1CE_LAST_LAP), so that the race finish disqualifies the car
-//   2 = a Drive-Through and a visit to the pits at the end of the first lap, which serves it
-//   3 = the same, but the car stops in its box (penalty_pitbox_hook off): not served, disqualified after the lap
 int penalty_test_mode() {
     static const int mode = [] {
         const char* e = getenv("F1CE_PENALTY_TEST");
@@ -655,12 +647,9 @@ int penalty_test_mode() {
 void penalty_test(u32 car) {
     const int mode = penalty_test_mode();
     if (mode >= 2 && g_ps.dt_active && on_track(pit_zone(car))) {
-        // what 0x152990 does for the AI's own cars at the pit entry (track data +0x15C6 = its place): next pit stage
-        // (car +0x8C bits 2-6) = 2, turn in
         const int at = (s16)ld16(car + 0x60), entry = (s16)ld16(ld32(0x10112988) + 0x15C6);
         if (at >= entry && at < entry + 5) st32(car + 0x8C, (ld32(car + 0x8C) & 0xFFFF0F83u) | 0x1009u);
     }
-    // keep a stop with service planned until the car stands in its box (0x125DF8 plans 3 = drive through without one)
     const u32 zone = pit_zone(car), phase = pit_phase(car);
     if (mode >= 2 && g_ps.dt_active && !g_ps.stopped_in_box && (zone == 3 || in_lane(zone)) && phase != 4 && phase != 7) {
         st8(car + 0xF7, 1);
@@ -722,11 +711,6 @@ void wrap_penalty_fn(PPUContext& c, void (*orig)(PPUContext& __restrict), bool u
 
 }  // namespace
 
-// An unserved Drive-Through when the car's result becomes final = disqualification. It has to come before the game
-// starts to classify the car, never from inside that (0x12B90C, as up to 0.9): the finish-line code went on and added
-// the car to the results table as a finisher, and the final fill (0x612D08), which adds the disqualified cars itself,
-// added it again. The table has room for 22 cars (0x30 bytes each) and its count right behind them (+0x424): the 23rd
-// entry overwrote the count, and the next writes went to random memory (crash seconds later, anywhere).
 namespace {
 bool unserved_at_result(u32 car) {
     const PenaltyMode mode = penalty_mode();
@@ -734,22 +718,17 @@ bool unserved_at_result(u32 car) {
     if (is_replaying_pen()) return false;
     if (!g_ps.dt_active || g_ps.dq_issued || !car || car != g_ps.human_car || !is_human_car(car)) return false;
     ensure_session_fresh(car, cur_session_tick());
-    // (0x04000000 classified, 0x08000000 retired, 0x0C000000 disqualified: the result is already final)
     if (!g_ps.dt_active || (ld32(car + 0x68) & 0x0C000000u) != 0) return false;
-    // A pit exit and the finish can occur in the same tick. Credit a completed
-    // lane pass before judging the pending penalty; entering alone is insufficient.
     const u32 zone = pit_zone(car);
     return !(g_ps.in_pit_lane && !in_lane(zone) && zone != 3);
 }
 }  // namespace
 
-// 0x5EBF30 / 0x607120 (race session, car): a car crosses the line (method +0x70 of the Quick Race and of the
-// championship / career session). When this crossing ends the car's race the penalty is judged first: the handler
-// returns at once for a disqualified car, as after any black flag during the race.
+// 0x5EBF30 / 0x607120 (race session, car): a car crosses the line.
 bool penalty_line_hook(PPUContext& c) {
     const u32 session = (u32)c.r[3], car = (u32)c.r[4];
     if (!g_ps.dt_active || !unserved_at_result(car)) return false;
-    if (c.cur_fn == 0x607120 && ld32(session + 0x1D80) != 5) return false;   // (not the race of the weekend)
+    if (c.cur_fn == 0x607120 && ld32(session + 0x1D80) != 5) return false;
     const u32 tl = ld32(session + 0x34);
     const int running = (int)ld32(tl + 0x1A28) - ld8(tl + 0x1A56) - ld8(tl + 0x1A57) - ld8(tl + 0x1A55);
     const bool finish = (int)(s16)ld16(car + 0x5C) == (int)ld32(tl + 0x1A24) || ld32(tl + 0x1AC0) == 2 ||
@@ -758,9 +737,7 @@ bool penalty_line_hook(PPUContext& c) {
     return false;
 }
 
-// 0x614574 (counter, results table, cars): the results are completed with the cars still on track (the race is over or
-// the player skipped the rest). The session's own reaction to a black flag (hand-over, end of race) is left out: the
-// race is ending already (session +0x28 set makes it return at once).
+// 0x614574 (counter, results table, cars): results completed with cars still on track.
 bool penalty_results_hook(PPUContext& c) {
     if (!g_ps.dt_active || !unserved_at_result(g_ps.human_car)) return false;
     const u32 car = g_ps.human_car, session = ld32(car + 0x14);
@@ -836,13 +813,14 @@ static std::vector<ReplayFailureEvent> g_replay_failures;
 // Called at race strategy setup. Repairs call the native distance randomiser,
 // not this grid setup. Use the actual team record, including in Career.
 void reliability_grid_start(u32 tl) {
+    const u32 n_teams = extra_cars_teams();
     if (g_grid_pending_restore) {
-        if (!tl || !mem::readable(tl + 0x1AC8, 11 * 12) || !(ld64(tl + 2056) & (1ull << 61))) return;
+        if (!tl || !mem::readable(tl + kTrackLogicTeamsOff, n_teams * 12) || !(ld64(tl + 2056) & (1ull << 61))) return;
         grid_track = tl;
         unsigned bound = 0, faults = 0;
-        for (unsigned t = 0; t < 11; ++t) {
+        for (unsigned t = 0; t < n_teams; ++t) {
             for (unsigned seat = 0; seat < 2; ++seat) {
-                const u32 car = ld32(tl + 0x1AC8 + 12 * t + 4 * seat);
+                const u32 car = ld32(tl + kTrackLogicTeamsOff + 12 * t + 4 * seat);
                 if (!car || !mem::readable(car, 0x70)) continue;
                 const u32 slot = ld32(car + 0x6C);
                 if (slot < grid.size() && g_grid_restored_slots[slot]) {
@@ -864,13 +842,13 @@ void reliability_grid_start(u32 tl) {
     if (rmode != ReliabilityMode::realistic && rmode != ReliabilityMode::realistic_full) return;
     grid = {};
     grid_track = 0;
-    if (!tl || !mem::readable(tl + 0x1AC8, 11 * 12) || !(ld64(tl + 2056) & (1ull << 61))) return;
+    if (!tl || !mem::readable(tl + kTrackLogicTeamsOff, n_teams * 12) || !(ld64(tl + 2056) & (1ull << 61))) return;
     grid_track = tl;
     static std::mt19937 rng(std::random_device{}());
     unsigned assigned = 0, faults = 0;
-    for (unsigned t = 0; t < 11; ++t) {
+    for (unsigned t = 0; t < n_teams; ++t) {
         for (unsigned seat = 0; seat < 2; ++seat) {
-            const u32 car = ld32(tl + 0x1AC8 + 12 * t + 4 * seat);
+            const u32 car = ld32(tl + kTrackLogicTeamsOff + 12 * t + 4 * seat);
             if (!car || !mem::readable(car, 0x70)) continue;
             const u32 slot = ld32(car + 0x6C), team = ld32(car + 4);
             if (slot >= grid.size() || grid[slot].entity || !team || !mem::readable(team + 0x24, 4)) continue;

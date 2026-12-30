@@ -661,7 +661,8 @@ if os.getenv("F1CE_CLASSIC_RACES") and type(getmetatable(game)) == "table" then
     local team = game.playerteam()
     local player = game.playerdriver()
     if not C.seasonDriver(player) then
-      player = "falonso"
+      local t1 = game.teaminfo(1)
+      player = (t1 ~= nil and t1.driver1) or "falonso"
       C.playerdriver(player)
     end
     local drivers = {}
@@ -860,9 +861,9 @@ if os.getenv("F1CE_QR_START") and type(graph) == "table" then
   end
 
   -- GridGenerator.lua GridSetup.groupindex / randomPositonRealistic / randomGridGenerator / sortGrid
-  A.groupindex = {1, 1, 1, 1, 1, 1, 3, 3, 2, 2, 2, 2, 3, 3, 2, 2, 4, 4, 4, 4, 4, 4}
+  A.groupindex = {1, 1, 1, 1, 1, 1, 3, 3, 2, 2, 2, 2, 3, 3, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4}
   function A.position(team, seat)
-    return 200 * A.groupindex[2 * team - 2 + seat] + math.random(200)
+    return 200 * (A.groupindex[2 * team - 2 + seat] or 4) + math.random(200)
   end
   function A.grid()
     local grid = {}
@@ -923,7 +924,17 @@ if os.getenv("F1CE_QR_START") and type(graph) == "table" then
     print("F1CE: quick start: driver " .. want .. " is in no team, the profile's driver races")
     end
     local current = game.playerdriver()
-    if (current == nil or current == "") and first ~= nil then
+    local cur_valid = false
+    if current ~= nil and current ~= "" then
+      for team = 1, game.num_teams() do
+        local info = game.teaminfo(team)
+        if info ~= nil and (info.driver1 == current or info.driver2 == current) then
+          cur_valid = true
+          break
+        end
+      end
+    end
+    if not cur_valid and first ~= nil then
       game.playerdriver(first.driver1)
       game.playerteam(first.name)
     end
@@ -2124,6 +2135,39 @@ void run_lua(PPUContext& c, u32 L, const std::string& src, const char* what) {
     call_code(c, kLuaSetTop, {L, top});
 }
 }  // namespace
+
+// probe at 0x75348: right before bl lua_load(r3=L, r4=reader, r5=r28={u32 size, u32 ptr}, r6=name)
+// GridSetup is local to the menu chunk. Extend its constructor before it runs.
+static void expand_grid_groups(u32 ud) {
+    constexpr u32 size = 4741, list = 4653, extra = 4;
+    const u32 src = ld32(ud + 4);
+    if (ld32(ud) != size || !mem::readable(src, size)) return;
+    const auto* in = gmem(src);
+    auto word = [&](u32 at) { u32 x; memcpy(&x, in + at, 4); return x; };
+    // Little-endian Lua chunk: main stack size, code count, NEWTABLE,
+    // LOADK R23 K9 (group 4), SETLIST R1 21.
+    if (in[112] != 24 || word(4521) != 54 || word(4561) != 0x010B000A ||
+        word(list-4) != 0x17000241 || word(list) != 0x01000560) return;
+    static const u32 buf = mem::alloc(size + 4*extra);
+    auto* out = gmem(buf);
+    memcpy(out, in, list);
+    memcpy(out + list + 4*extra, in + list, size-list);
+    out[112] += extra;
+    out[4521] += extra;
+    for (u32 i=0; i<extra; ++i) {
+        const u32 op = ((24+i)<<24) | 0x241;
+        memcpy(out + list + 4*i, &op, 4);
+    }
+    const u32 setlist = word(list) + (extra<<6);
+    memcpy(out + list + 4*extra, &setlist, 4);
+    st32(ud, size + 4*extra);
+    st32(ud+4, buf);
+    LOG_I("GridGenerator: expanded menu grid to 26 seat groups");
+}
+
+void lua_script_pre_load(PPUContext& c) {
+    if (ld32((u32)c.r[28]) == 4741) expand_grid_groups((u32)c.r[28]);
+}
 
 // probe at 0x7534C: lua_load of a script returned (r3 status, r26 run it)
 void lua_script_loaded(PPUContext& c) {
