@@ -431,11 +431,15 @@ std::vector<Option> make_options() {
                        "an immediate Drive-Through. In Practice/Qualifying, cuts simply invalidate the lap time."));
     v.push_back(choice(ENHANCEMENTS, "Mechanical failures", "F1CE_RELIABILITY",
                        {{"Original (PS3)", nullptr},
+                        {"Original + Player (1x, Content Manager)", "original_player"},
                         {"Realistic (2006 teams, 2-lap protection)", "realistic"},
                         {"Realistic (2006 teams, no lap protection)", "realistic_full"},
+                        {"Dynamic (5-fault, fair 1.5x)", "dynamic"},
                         {"High (dramatic)", "high"}}, 0,
-                       "Realistic gives player and AI one team-based failure draw per race (with 2-lap opening protection "
-                       "or eligible from lap 1 with no lap protection). High increases native component failure rates."));
+                       "Original + Player unlocks all 5 native PS3 failures for the human car at 1x using exact "
+                       "dynamics.bin / Content Manager rates (same odds as AI, 2-lap opening protection). Realistic "
+                       "gives player and AI one 2006 team-based draw per race (60% engine, 35% gearbox, 5% rear-wing). "
+                       "Dynamic boosts all 5 native/CM rates equally (1.5x) for player and AI. High boosts rates strongly."));
     v.push_back(choice(ENHANCEMENTS, "Auto gearbox (broken gear)", "F1CE_AUTO_GEAR_FIX",
                        {{"Original (PS3)", nullptr},
                         {"Anti-ping-pong hysteresis (auto only)", "1"}}, 0,

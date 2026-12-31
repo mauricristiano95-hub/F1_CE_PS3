@@ -277,11 +277,14 @@ Combo g_combos[] = {
      L"Time anti-exploit on blatant shortcuts, pit-lane pass-through within 3 laps, or Black Flag DQ)."},
     {L"Mechanical failures", L"F1CE_RELIABILITY",
      {{L"Original (PS3)", nullptr},
+      {L"Original + Player (1x, Content Manager)", L"original_player"},
       {L"Realistic (2006 teams, 2-lap protection)", L"realistic"},
       {L"Realistic (2006 teams, no lap protection)", L"realistic_full"},
+      {L"Dynamic (5-fault, fair 1.5x)", L"dynamic"},
       {L"High (dramatic)", L"high"}}, 0, GAME,
-     L"Realistic gives player and AI one team-based failure draw per race (with 2-lap opening protection "
-     L"or eligible from lap 1 with no lap protection). High increases native component failure rates."},
+     L"Original + Player unlocks all 5 native PS3 failures for the player at 1x using dynamics.bin / Content Manager "
+     L"rates. Realistic uses 2006 team odds (60% engine, 35% gearbox, 5% rear-wing). Dynamic boosts native/CM rates "
+     L"equally (1.5x) for player and AI. High boosts failure rates strongly."},
     {L"Auto gearbox (broken gear)", L"F1CE_AUTO_GEAR_FIX",
      {{L"Original (PS3)", nullptr},
       {L"Anti-ping-pong hysteresis (auto only)", L"1"}}, 0, GAME,

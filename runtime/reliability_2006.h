@@ -19,11 +19,12 @@ struct Plan { Fault fault{}; double fraction{}; };
 inline Plan schedule(double completion, double uniform) {
     const double risk = std::max(0.0, 1.0 - completion / (1.0 - other_dnf));
     if (uniform >= risk) return {};
-    // A single uniform draw partitions the failure budget into three equal
-    // component bands. Position within the band sets the time after lap two.
-    const double position = 3.0 * uniform / risk;
-    const int band = std::min(2, static_cast<int>(position));
-    constexpr Fault faults[]{Fault::engine, Fault::gearbox, Fault::suspension};
-    return {faults[band], position - band};
+    // A single uniform draw partitions the failure budget into weighted
+    // component bands (60% engine, 35% gearbox, 5% rear-wing/suspension).
+    // Position within the chosen band sets the trigger time in the race.
+    const double u = uniform / risk;
+    if (u < 0.60) return {Fault::engine, u / 0.60};
+    if (u < 0.95) return {Fault::gearbox, (u - 0.60) / 0.35};
+    return {Fault::suspension, std::min(1.0, (u - 0.95) / 0.05)};
 }
 }

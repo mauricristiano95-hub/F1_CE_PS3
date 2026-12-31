@@ -80,7 +80,7 @@ float ldf(u32 ea) { return std::bit_cast<float>(ld32(ea)); }
 void stf(u32 ea, float v) { st32(ea, std::bit_cast<u32>(v)); }
 
 enum class PenaltyMode { original, drivethrough, strict, warnings };
-enum class ReliabilityMode { original, realistic, realistic_full, high };
+enum class ReliabilityMode { original, original_player, realistic, realistic_full, dynamic, high };
 
 PenaltyMode penalty_mode() {
     static const PenaltyMode mode = [] {
@@ -104,9 +104,11 @@ ReliabilityMode reliability_mode() {
         std::string s(e);
         for (char& ch : s) ch = (char)tolower((unsigned char)ch);
         if (s == "0" || s == "off" || s == "original") return ReliabilityMode::original;
+        if (s == "original_player" || s == "native_player" || s == "cm") return ReliabilityMode::original_player;
         if (s == "1" || s == "realistic" || s == "player") return ReliabilityMode::realistic;
         if (s == "realistic_full" || s == "realistic_all" || s == "realistic_noprotect" || s == "unprotected")
             return ReliabilityMode::realistic_full;
+        if (s == "3" || s == "dynamic" || s == "balanced" || s == "fair") return ReliabilityMode::dynamic;
         if (s == "2" || s == "high" || s == "dramatic") return ReliabilityMode::high;
         return ReliabilityMode::original;
     }();
@@ -1231,7 +1233,10 @@ bool career_crash_article_hook(PPUContext& c) {
 bool mechanical_failures_hook(PPUContext& c) {
     static thread_local bool inside = false;
     const ReliabilityMode mode = reliability_mode();
-    if (inside || mode != ReliabilityMode::high) return false;
+    if (inside || (mode != ReliabilityMode::original_player &&
+                   mode != ReliabilityMode::dynamic &&
+                   mode != ReliabilityMode::high))
+        return false;
 
     const u32 phys = (u32)c.r[3];
     if (!phys || !mem::readable(phys + 4444, 4) || race_total_laps() < 2) return false;
@@ -1239,6 +1244,9 @@ bool mechanical_failures_hook(PPUContext& c) {
     if (!tl || !mem::readable(tl + 2056, 8) || !(ld64(tl + 2056) & (1ull << 61))) return false;
     const u32 car = ld32(phys + 4444);
     const bool human = is_human_car(car);
+    // In Original + Player mode, AI runs 100% untouched native sub_0010CBBC;
+    // the human car only gets the full failure mask unlocked using its exact native/CM rates (1.0x).
+    if (mode == ReliabilityMode::original_player && !human) return false;
     // Repairs also reroll these distances. Career evidence is reset at grid
     // setup, so a post-retirement repair cannot erase it before the review.
 
@@ -1248,20 +1256,25 @@ bool mechanical_failures_hook(PPUContext& c) {
     float saved[5] = {};
     for (int i = 0; i < 5; i++) saved[i] = ldf(phys + kRateOffs[i]);
 
-    const float mult = human ? 6.0f : 1.5f;
-    // Floor only applies to the human car so even top-tier teams have a real (still modest) race-day failure risk
-    const float min_floor[5] = {
-        human ? 0.030f : 0.0f,   // sudden engine
-        human ? 0.045f : 0.0f,   // gearbox
-        human ? 0.065f : 0.0f,   // gradual engine (75% -> blowout + smoke)
-        human ? 0.025f : 0.0f,   // suspension
-        human ? 0.030f : 0.0f,   // hydraulics
-    };
+    const bool is_native_player = (mode == ReliabilityMode::original_player);
+    const bool is_dynamic = (mode == ReliabilityMode::dynamic);
+    if (!is_native_player) {
+        const float mult = is_dynamic ? 1.5f : (human ? 6.0f : 1.5f);
+        // In High (dramatic), floor only applies to the human car. In Dynamic (fair 1.5x),
+        // both human and AI share the exact 1.5x native/CM scaling with no artificial floor.
+        const float min_floor[5] = {
+            (!is_dynamic && human) ? 0.030f : 0.0f,   // sudden engine
+            (!is_dynamic && human) ? 0.045f : 0.0f,   // gearbox
+            (!is_dynamic && human) ? 0.065f : 0.0f,   // gradual engine (75% -> blowout + smoke)
+            (!is_dynamic && human) ? 0.025f : 0.0f,   // suspension / rear wing
+            (!is_dynamic && human) ? 0.030f : 0.0f,   // hydraulics
+        };
 
-    for (int i = 0; i < 5; i++) {
-        float r = (std::isfinite(saved[i]) && saved[i] > 0.0f) ? saved[i] : 0.0f;
-        r = std::clamp(std::max(r * mult, min_floor[i]), 0.0f, 0.35f);
-        stf(phys + kRateOffs[i], r);
+        for (int i = 0; i < 5; i++) {
+            float r = (std::isfinite(saved[i]) && saved[i] > 0.0f) ? saved[i] : 0.0f;
+            r = std::clamp(std::max(r * mult, min_floor[i]), 0.0f, 0.35f);
+            stf(phys + kRateOffs[i], r);
+        }
     }
 
     if (human) {
@@ -1293,7 +1306,7 @@ bool mechanical_failures_hook(PPUContext& c) {
         const float d_sud = ldf(phys + 4060);
         const float d_sus = ldf(phys + 4068);
         LOG_I("reliability: human car rolled (mode=%s, race~%.0fm) eng=%.0fm sudden=%.0fm gbx=%.0fm susp=%.0fm",
-              "high", race_m, d_eng, d_sud, d_gbx, d_sus);
+              is_native_player ? "original_player" : (is_dynamic ? "dynamic" : "high"), race_m, d_eng, d_sud, d_gbx, d_sus);
     }
     return true;
 }
