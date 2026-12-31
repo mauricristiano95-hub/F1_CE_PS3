@@ -267,7 +267,9 @@ void apply_track_pace(u32 track_data, const PaceConfig& cfg) {
             const int e_idx = (s16)ld16(s + 0x1A);
             int slen = e_idx - s_idx;
             if (slen < 0) slen += (int)n_pts;
-            if (slen >= 5 && slen < (int)n_pts / 2) {
+            // Allow 3-4 m apex-exit segments (e.g. Magny-Cours Adelaide seg 23 & Chateau d'Eau seg 65)
+            // so Balanced AI does not leave a sudden speed drop right at corner exit.
+            if (slen >= 3 && slen < (int)n_pts / 2) {
                 ks.clear();
                 ks.reserve((size_t)slen);
                 for (int k = 0; k < slen; k++) ks.push_back(curv[(size_t)((s_idx + k) % (int)n_pts)]);
