@@ -13,10 +13,15 @@ struct ImFont;
 
 namespace overlay {
 // ---- renderer side (the RSX thread, once per presented frame)
+struct DirtyRect {
+    u32 x = 0, y = 0, w = 0, h = 0;
+};
 struct Image {
     u32 w = 0, h = 0;
     const u32* px = nullptr;   // premultiplied RGBA8 (bytes R, G, B, A), top row first
     u64 serial = 0;            // changes whenever the pixels do
+    const DirtyRect* dirty = nullptr;
+    u32 dirty_count = 0;       // 0 = upload full image
 };
 // Runs the open dialog for this frame (input, layout, drawing). False: nothing to draw.
 bool frame(u32 win_w, u32 win_h, Image* out);

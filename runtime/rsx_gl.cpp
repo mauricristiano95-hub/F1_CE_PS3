@@ -3278,11 +3278,24 @@ void overlay_pass(GLint ww, GLint wh) {
     }
     active_unit(0);
     bind_tex2d(tex);
+    static u32 tex_w = 0, tex_h = 0;
     if (im.serial != serial) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)im.w, (GLsizei)im.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, im.px);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        if (serial != 0 && tex_w == im.w && tex_h == im.h && im.dirty && im.dirty_count > 0) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)im.w);
+            for (u32 i = 0; i < im.dirty_count; ++i) {
+                const auto& r = im.dirty[i];
+                glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)r.x, (GLint)r.y, (GLsizei)r.w, (GLsizei)r.h,
+                                GL_RGBA, GL_UNSIGNED_BYTE, im.px + (size_t)r.y * im.w + r.x);
+            }
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)im.w, (GLsizei)im.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, im.px);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            tex_w = im.w;
+            tex_h = im.h;
+        }
         serial = im.serial;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);

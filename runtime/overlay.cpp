@@ -109,6 +109,7 @@ struct SoftTex { int w = 0, h = 0; const u8* px = nullptr; };   // RGBA8, straig
 struct Target {
     u32 w = 0, h = 0;
     std::vector<u32> px;   // premultiplied RGBA8
+    std::vector<DirtyRect> dirty;
 };
 
 inline void blend(u32& d, u32 sr, u32 sg, u32 sb, u32 sa) {   // source premultiplied, 0..255
@@ -170,34 +171,129 @@ void raster_tri(Target& t, const ImDrawVert* v0, const ImDrawVert* v1, const ImD
     const bool flat_col = v[0]->col == v[1]->col && v[0]->col == v[2]->col;
     const bool flat_uv = uv[0][0] == uv[1][0] && uv[0][0] == uv[2][0] && uv[0][1] == uv[1][1] && uv[0][1] == uv[2][1];
     const bool textured = tex && tex->px;
-    u32 fr = 0, fg = 0, fb = 0, fa = 0;   // the colour of a flat triangle, premultiplied
-    if (flat_col && (flat_uv || !textured)) {
-        float s[4] = {1, 1, 1, 1};
-        if (textured) sample(*tex, uv[0][0], uv[0][1], s);
-        const float a = c[0][3] * s[3];
-        if (a <= 0.0f) return;
-        fr = (u32)std::lround(c[0][0] * s[0] * a * 255);
-        fg = (u32)std::lround(c[0][1] * s[1] * a * 255);
-        fb = (u32)std::lround(c[0][2] * s[2] * a * 255);
-        fa = (u32)std::lround(a * 255);
+    // When all 3 vertices share the same UV (e.g. ImGui's 1x1 white pixel used by AddRectFilled /
+    // AddRectFilledMultiColor), sample once outside the pixel loop instead of per-pixel bilinear filtering.
+    bool per_pixel_tex = textured && !flat_uv;
+    if (textured && flat_uv) {
+        float s[4];
+        sample(*tex, uv[0][0], uv[0][1], s);
+        if (s[3] <= 0.0f) return;
+        for (int i = 0; i < 3; i++)
+            for (int ch = 0; ch < 4; ch++) c[i][ch] *= s[ch];
     }
-    const bool flat = flat_col && (flat_uv || !textured);
     const float inv_area = 1.0f / (float)area;
+    const s64 step0 = dy[0] * SUB, step1 = dy[1] * SUB, step2 = dy[2] * SUB;
+
+    // Fast path 1: flat solid fill (no per-pixel texture, constant color).
+    if (flat_col && !per_pixel_tex) {
+        const float a = std::clamp(c[0][3], 0.0f, 1.0f);
+        if (a <= 0.0f) return;
+        const u32 fr = (u32)(std::clamp(c[0][0], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+        const u32 fg = (u32)(std::clamp(c[0][1], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+        const u32 fb = (u32)(std::clamp(c[0][2], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+        const u32 fa = (u32)(a * 255.0f + 0.5f);
+        const u32 opaque_px = fr | (fg << 8) | (fb << 16) | (255u << 24);
+        for (int y = miny; y <= maxy; y++) {
+            const s64 py = y * SUB + SUB / 2, px = minx * SUB + SUB / 2;
+            s64 e0 = edge(0, px, py), e1 = edge(1, px, py), e2 = edge(2, px, py);
+            u32* row = &t.px[(size_t)y * t.w];
+            if (fa == 255) {
+                for (int x = minx; x <= maxx; x++, e0 -= step0, e1 -= step1, e2 -= step2) {
+                    if (((e0 + bias[0]) | (e1 + bias[1]) | (e2 + bias[2])) >= 0) row[x] = opaque_px;
+                }
+            } else {
+                for (int x = minx; x <= maxx; x++, e0 -= step0, e1 -= step1, e2 -= step2) {
+                    if (((e0 + bias[0]) | (e1 + bias[1]) | (e2 + bias[2])) >= 0) blend(row[x], fr, fg, fb, fa);
+                }
+            }
+        }
+        return;
+    }
+
+    // Fast path 2: gradient fill without per-pixel texture (e.g. f1_grad_rect in TV Classification / Timing Tower).
+    if (!per_pixel_tex) {
+        const float dl0_dx = (float)(-step0) * inv_area;
+        const float dl1_dx = (float)(-step1) * inv_area;
+        const float dl2_dx = -(dl0_dx + dl1_dx);
+        float dcol_dx[4];
+        for (int i = 0; i < 4; i++) dcol_dx[i] = c[0][i] * dl0_dx + c[1][i] * dl1_dx + c[2][i] * dl2_dx;
+        const bool vert_grad = std::abs(dcol_dx[0]) < 1e-6f && std::abs(dcol_dx[1]) < 1e-6f &&
+                               std::abs(dcol_dx[2]) < 1e-6f && std::abs(dcol_dx[3]) < 1e-6f;
+        for (int y = miny; y <= maxy; y++) {
+            const s64 py = y * SUB + SUB / 2, px = minx * SUB + SUB / 2;
+            s64 e0 = edge(0, px, py), e1 = edge(1, px, py), e2 = edge(2, px, py);
+            const float l0 = (float)e0 * inv_area, l1 = (float)e1 * inv_area, l2 = 1.0f - l0 - l1;
+            float col[4];
+            for (int i = 0; i < 4; i++) col[i] = c[0][i] * l0 + c[1][i] * l1 + c[2][i] * l2;
+            u32* row = &t.px[(size_t)y * t.w];
+            if (vert_grad) {
+                const float a = std::clamp(col[3], 0.0f, 1.0f);
+                if (a <= 0.0f) continue;
+                const u32 sr = (u32)(std::clamp(col[0], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+                const u32 sg = (u32)(std::clamp(col[1], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+                const u32 sb = (u32)(std::clamp(col[2], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+                const u32 sa = (u32)(a * 255.0f + 0.5f);
+                for (int x = minx; x <= maxx; x++, e0 -= step0, e1 -= step1, e2 -= step2) {
+                    if (((e0 + bias[0]) | (e1 + bias[1]) | (e2 + bias[2])) >= 0) blend(row[x], sr, sg, sb, sa);
+                }
+            } else {
+                for (int x = minx; x <= maxx; x++, e0 -= step0, e1 -= step1, e2 -= step2,
+                         col[0] += dcol_dx[0], col[1] += dcol_dx[1], col[2] += dcol_dx[2], col[3] += dcol_dx[3]) {
+                    if (((e0 + bias[0]) | (e1 + bias[1]) | (e2 + bias[2])) < 0) continue;
+                    const float a = std::clamp(col[3], 0.0f, 1.0f);
+                    if (a <= 0.0f) continue;
+                    blend(row[x], (u32)(std::clamp(col[0], 0.0f, 1.0f) * a * 255.0f + 0.5f),
+                          (u32)(std::clamp(col[1], 0.0f, 1.0f) * a * 255.0f + 0.5f),
+                          (u32)(std::clamp(col[2], 0.0f, 1.0f) * a * 255.0f + 0.5f), (u32)(a * 255.0f + 0.5f));
+                }
+            }
+        }
+        return;
+    }
+
+    // Fast path 3: flat-colored textured triangles (all text glyphs & tinted icons).
+    if (flat_col) {
+        const float cr = c[0][0], cg = c[0][1], cb = c[0][2], ca = c[0][3];
+        if (ca <= 0.0f) return;
+        const float dl0_dx = (float)(-step0) * inv_area;
+        const float dl1_dx = (float)(-step1) * inv_area;
+        const float dl2_dx = -(dl0_dx + dl1_dx);
+        const float du_dx = uv[0][0] * dl0_dx + uv[1][0] * dl1_dx + uv[2][0] * dl2_dx;
+        const float dv_dx = uv[0][1] * dl0_dx + uv[1][1] * dl1_dx + uv[2][1] * dl2_dx;
+        for (int y = miny; y <= maxy; y++) {
+            const s64 py = y * SUB + SUB / 2, px = minx * SUB + SUB / 2;
+            s64 e0 = edge(0, px, py), e1 = edge(1, px, py), e2 = edge(2, px, py);
+            const float l0 = (float)e0 * inv_area, l1 = (float)e1 * inv_area, l2 = 1.0f - l0 - l1;
+            float u = uv[0][0] * l0 + uv[1][0] * l1 + uv[2][0] * l2;
+            float vv = uv[0][1] * l0 + uv[1][1] * l1 + uv[2][1] * l2;
+            u32* row = &t.px[(size_t)y * t.w];
+            for (int x = minx; x <= maxx; x++, e0 -= step0, e1 -= step1, e2 -= step2, u += du_dx, vv += dv_dx) {
+                if (((e0 + bias[0]) | (e1 + bias[1]) | (e2 + bias[2])) < 0) continue;
+                float s[4];
+                sample(*tex, u, vv, s);
+                const float a = std::clamp(ca * s[3], 0.0f, 1.0f);
+                if (a <= 0.0f) continue;
+                blend(row[x], (u32)(std::clamp(cr * s[0], 0.0f, 1.0f) * a * 255.0f + 0.5f),
+                      (u32)(std::clamp(cg * s[1], 0.0f, 1.0f) * a * 255.0f + 0.5f),
+                      (u32)(std::clamp(cb * s[2], 0.0f, 1.0f) * a * 255.0f + 0.5f), (u32)(a * 255.0f + 0.5f));
+            }
+        }
+        return;
+    }
+
+    // General path: per-vertex color gradient + per-pixel texture.
     for (int y = miny; y <= maxy; y++) {
         const s64 py = y * SUB + SUB / 2, px = minx * SUB + SUB / 2;
         s64 e[3] = {edge(0, px, py), edge(1, px, py), edge(2, px, py)};
         u32* row = &t.px[(size_t)y * t.w];
-        for (int x = minx; x <= maxx; x++, e[0] -= dy[0] * SUB, e[1] -= dy[1] * SUB, e[2] -= dy[2] * SUB) {
+        for (int x = minx; x <= maxx; x++, e[0] -= step0, e[1] -= step1, e[2] -= step2) {
             if (((e[0] + bias[0]) | (e[1] + bias[1]) | (e[2] + bias[2])) < 0) continue;
-            if (flat) { blend(row[x], fr, fg, fb, fa); continue; }
             const float l0 = e[0] * inv_area, l1 = e[1] * inv_area, l2 = 1.0f - l0 - l1;
             float col[4];
             for (int i = 0; i < 4; i++) col[i] = c[0][i] * l0 + c[1][i] * l1 + c[2][i] * l2;
-            if (textured) {
-                float s[4];
-                sample(*tex, uv[0][0] * l0 + uv[1][0] * l1 + uv[2][0] * l2, uv[0][1] * l0 + uv[1][1] * l1 + uv[2][1] * l2, s);
-                for (int i = 0; i < 4; i++) col[i] *= s[i];
-            }
+            float s[4];
+            sample(*tex, uv[0][0] * l0 + uv[1][0] * l1 + uv[2][0] * l2, uv[0][1] * l0 + uv[1][1] * l1 + uv[2][1] * l2, s);
+            for (int i = 0; i < 4; i++) col[i] *= s[i];
             const float a = std::clamp(col[3], 0.0f, 1.0f);
             if (a <= 0.0f) continue;
             blend(row[x], (u32)(std::clamp(col[0], 0.0f, 1.0f) * a * 255 + 0.5f), (u32)(std::clamp(col[1], 0.0f, 1.0f) * a * 255 + 0.5f),
@@ -206,43 +302,9 @@ void raster_tri(Target& t, const ImDrawVert* v0, const ImDrawVert* v1, const ImD
     }
 }
 
-void raster_lists(Target& t, const ImDrawData* dd, u8* dirty, int tw);
-
-void raster(Target& t, const ImDrawData* dd) {
-    // Dirty-tile clearing (64x64 px tiles): avoids clearing all 14.7 MB at 2560x1440 when only small
-    // overlays (e.g. Timing Tower / FPS) are drawn. Every rasterised triangle marks its overlapping tiles.
-    static int s_tw = 0, s_th = 0, s_w = 0, s_h = 0;
-    static std::vector<u8> s_dirty;
-    const int tw = ((int)t.w + kTile - 1) / kTile;
-    const int th = ((int)t.h + kTile - 1) / kTile;
-    if ((int)t.w != s_w || (int)t.h != s_h || tw != s_tw || th != s_th) {
-        std::fill(t.px.begin(), t.px.end(), 0u);
-        s_w = (int)t.w;
-        s_h = (int)t.h;
-        s_tw = tw;
-        s_th = th;
-        s_dirty.assign((size_t)tw * th, 0);
-    } else {
-        for (int ty = 0; ty < th; ++ty) {
-            const int y0 = ty * kTile;
-            const int y1 = std::min((int)t.h, y0 + kTile);
-            u8* drow = s_dirty.data() + (size_t)ty * tw;
-            for (int tx = 0; tx < tw; ++tx) {
-                if (!drow[tx]) continue;
-                drow[tx] = 0;
-                const int x0 = tx * kTile;
-                const int x1 = std::min((int)t.w, x0 + kTile);
-                const size_t nbytes = (size_t)(x1 - x0) * sizeof(u32);
-                for (int y = y0; y < y1; ++y)
-                    memset(&t.px[(size_t)y * t.w + x0], 0, nbytes);
-            }
-        }
-    }
-    raster_lists(t, dd, s_dirty.data(), tw);
-}
-
 // draws over what is in the target; dirty: the tiles touched, tw per row (may be null)
 void raster_lists(Target& t, const ImDrawData* dd, u8* dirty, int tw) {
+    constexpr int kTile = 64;
     for (const ImDrawList* dl : dd->CmdLists)
         for (const ImDrawCmd& cmd : dl->CmdBuffer) {
             if (cmd.UserCallback) continue;
@@ -272,25 +334,176 @@ void raster_lists(Target& t, const ImDrawData* dd, u8* dirty, int tw) {
         }
 }
 
-u64 hash_draw_data(const ImDrawData* dd) {   // FNV-1a over everything that is drawn
-    u64 h = 1469598103934665603ull;
+void raster_cmd(Target& t, const ImDrawList* dl, const ImDrawCmd& cmd, int tw, int kTile,
+                std::vector<u8>& dirty_out, std::vector<u8>* upload_out) {
+    if (cmd.UserCallback) return;
+    const int cx0 = std::max(0, (int)std::floor(cmd.ClipRect.x)), cy0 = std::max(0, (int)std::floor(cmd.ClipRect.y));
+    const int cx1 = std::min((int)t.w, (int)std::ceil(cmd.ClipRect.z)), cy1 = std::min((int)t.h, (int)std::ceil(cmd.ClipRect.w));
+    if (cx0 >= cx1 || cy0 >= cy1) return;
+    const SoftTex* tex = (const SoftTex*)(uintptr_t)cmd.GetTexID();
+    const ImDrawIdx* idx = dl->IdxBuffer.Data + cmd.IdxOffset;
+    const ImDrawVert* vtx = dl->VtxBuffer.Data + cmd.VtxOffset;
+    for (u32 i = 0; i + 2 < cmd.ElemCount; i += 3) {
+        const ImDrawVert* v0 = &vtx[idx[i]];
+        const ImDrawVert* v1 = &vtx[idx[i + 1]];
+        const ImDrawVert* v2 = &vtx[idx[i + 2]];
+        const int bx0 = std::max(cx0, (int)std::floor(std::min({v0->pos.x, v1->pos.x, v2->pos.x})));
+        const int bx1 = std::min(cx1 - 1, (int)std::ceil(std::max({v0->pos.x, v1->pos.x, v2->pos.x})));
+        const int by0 = std::max(cy0, (int)std::floor(std::min({v0->pos.y, v1->pos.y, v2->pos.y})));
+        const int by1 = std::min(cy1 - 1, (int)std::ceil(std::max({v0->pos.y, v1->pos.y, v2->pos.y})));
+        if (bx0 <= bx1 && by0 <= by1) {
+            const int tx0 = bx0 / kTile, tx1 = bx1 / kTile;
+            const int ty0 = by0 / kTile, ty1 = by1 / kTile;
+            for (int ty = ty0; ty <= ty1; ++ty)
+                for (int tx = tx0; tx <= tx1; ++tx) {
+                    const size_t ti = (size_t)ty * tw + tx;
+                    dirty_out[ti] = 1;
+                    if (upload_out) (*upload_out)[ti] = 1;
+                }
+        }
+        raster_tri(t, v0, v1, v2, tex, cx0, cy0, cx1, cy1);
+    }
+}
+
+// Two-layer dirty-tile rasteriser: slow overlays (Timing Tower, TV Classification, Fastest Lap, MFD, dialogs)
+// live in `static_t` and are only re-rasterised when their own draw data changes; fast 60 Hz pills (Speedometer,
+// FPS) composite on top of `static_t` into `out_t` by restoring & uploading only their ~4-6 tiles (~64 KB).
+void raster_layered(Target& out_t, Target& static_t, const ImDrawData* dd, const ImDrawList* fg_dl,
+                    int fast_cmd_start, bool static_changed) {
+    constexpr int kTile = 64;
+    static int s_tw = 0, s_th = 0, s_w = 0, s_h = 0;
+    static std::vector<u8> s_static_dirty;
+    static std::vector<u8> s_fast_dirty;
+    static std::vector<u8> s_upload;
+    const int tw = ((int)out_t.w + kTile - 1) / kTile;
+    const int th = ((int)out_t.h + kTile - 1) / kTile;
+    const bool resized = ((int)out_t.w != s_w || (int)out_t.h != s_h || tw != s_tw || th != s_th);
+    out_t.dirty.clear();
+
+    auto copy_tile = [&](int tx, int ty) {
+        const int x0 = tx * kTile, x1 = std::min((int)out_t.w, x0 + kTile);
+        const int y0 = ty * kTile, y1 = std::min((int)out_t.h, y0 + kTile);
+        const size_t nbytes = (size_t)(x1 - x0) * sizeof(u32);
+        for (int y = y0; y < y1; ++y)
+            memcpy(&out_t.px[(size_t)y * out_t.w + x0], &static_t.px[(size_t)y * static_t.w + x0], nbytes);
+    };
+    auto clear_static_tile = [&](int tx, int ty) {
+        const int x0 = tx * kTile, x1 = std::min((int)static_t.w, x0 + kTile);
+        const int y0 = ty * kTile, y1 = std::min((int)static_t.h, y0 + kTile);
+        const size_t nbytes = (size_t)(x1 - x0) * sizeof(u32);
+        for (int y = y0; y < y1; ++y)
+            memset(&static_t.px[(size_t)y * static_t.w + x0], 0, nbytes);
+    };
+
+    if (resized) {
+        static_t.w = out_t.w;
+        static_t.h = out_t.h;
+        static_t.px.assign((size_t)out_t.w * out_t.h, 0u);
+        std::fill(out_t.px.begin(), out_t.px.end(), 0u);
+        s_w = (int)out_t.w;
+        s_h = (int)out_t.h;
+        s_tw = tw;
+        s_th = th;
+        s_static_dirty.assign((size_t)tw * th, 0);
+        s_fast_dirty.assign((size_t)tw * th, 0);
+        s_upload.assign((size_t)tw * th, 0);
+        static_changed = true;
+    } else {
+        std::fill(s_upload.begin(), s_upload.end(), 0);
+    }
+
+    if (static_changed) {
+        if (!resized) {
+            for (int ty = 0; ty < th; ++ty)
+                for (int tx = 0; tx < tw; ++tx) {
+                    const size_t ti = (size_t)ty * tw + tx;
+                    if (!s_static_dirty[ti]) continue;
+                    s_static_dirty[ti] = 0;
+                    s_upload[ti] = 1;
+                    clear_static_tile(tx, ty);
+                }
+        }
+        for (const ImDrawList* dl : dd->CmdLists) {
+            const int end = (dl == fg_dl) ? std::min(fast_cmd_start, dl->CmdBuffer.Size) : dl->CmdBuffer.Size;
+            for (int ci = 0; ci < end; ++ci)
+                raster_cmd(static_t, dl, dl->CmdBuffer[ci], tw, kTile, s_static_dirty, &s_upload);
+        }
+        // Sync all touched static + previously-fast tiles from static_t -> out_t
+        for (int ty = 0; ty < th; ++ty)
+            for (int tx = 0; tx < tw; ++tx) {
+                const size_t ti = (size_t)ty * tw + tx;
+                if (s_upload[ti] || s_fast_dirty[ti]) {
+                    s_upload[ti] = 1;
+                    s_fast_dirty[ti] = 0;
+                    copy_tile(tx, ty);
+                }
+            }
+    } else {
+        // Fast-only update: restore only the ~4-6 tiles previously touched by Speedometer/FPS from static_t.
+        for (int ty = 0; ty < th; ++ty)
+            for (int tx = 0; tx < tw; ++tx) {
+                const size_t ti = (size_t)ty * tw + tx;
+                if (!s_fast_dirty[ti]) continue;
+                s_fast_dirty[ti] = 0;
+                s_upload[ti] = 1;
+                copy_tile(tx, ty);
+            }
+    }
+    // Rasterise fast commands (Replay bar, FPS, Speedometer) on top of out_t.
+    if (fg_dl) {
+        for (int ci = fast_cmd_start; ci < fg_dl->CmdBuffer.Size; ++ci)
+            raster_cmd(out_t, fg_dl, fg_dl->CmdBuffer[ci], tw, kTile, s_fast_dirty, &s_upload);
+    }
+
+    // Coalesce touched tiles into horizontal strips for partial GPU upload (leave empty on resize for full upload).
+    if (!resized) {
+        for (int ty = 0; ty < th; ++ty) {
+            const u8* urow = s_upload.data() + (size_t)ty * tw;
+            const u32 y0 = (u32)(ty * kTile);
+            const u32 rh = (u32)(std::min((int)out_t.h, (int)y0 + kTile) - (int)y0);
+            int tx = 0;
+            while (tx < tw) {
+                if (!urow[tx]) { ++tx; continue; }
+                const int tx0 = tx;
+                while (tx < tw && urow[tx]) ++tx;
+                const u32 x0 = (u32)(tx0 * kTile);
+                const u32 rw = (u32)(std::min((int)out_t.w, tx * kTile) - (int)x0);
+                out_t.dirty.push_back({x0, y0, rw, rh});
+            }
+        }
+    }
+}
+
+void mix_cmd_hash(u64& h, const ImDrawList* dl, const ImDrawCmd& cmd) {
     auto mix = [&](const void* p, size_t n) {
         const u8* b = (const u8*)p;
         for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
     };
-    for (const ImDrawList* dl : dd->CmdLists) {
-        mix(dl->VtxBuffer.Data, (size_t)dl->VtxBuffer.Size * sizeof(ImDrawVert));
-        mix(dl->IdxBuffer.Data, (size_t)dl->IdxBuffer.Size * sizeof(ImDrawIdx));
-        for (const ImDrawCmd& cmd : dl->CmdBuffer) {
-            const ImTextureID id = cmd.GetTexID();
-            mix(&cmd.ClipRect, sizeof(cmd.ClipRect));
-            mix(&id, sizeof(id));
-            mix(&cmd.ElemCount, sizeof(cmd.ElemCount));
-            mix(&cmd.IdxOffset, sizeof(cmd.IdxOffset));
-            mix(&cmd.VtxOffset, sizeof(cmd.VtxOffset));
+    const ImTextureID id = cmd.GetTexID();
+    mix(&cmd.ClipRect, sizeof(cmd.ClipRect));
+    mix(&id, sizeof(id));
+    mix(&cmd.ElemCount, sizeof(cmd.ElemCount));
+    if (cmd.ElemCount > 0) {
+        const ImDrawIdx* idx = dl->IdxBuffer.Data + cmd.IdxOffset;
+        mix(idx, (size_t)cmd.ElemCount * sizeof(ImDrawIdx));
+        ImDrawIdx lo = idx[0], hi = idx[0];
+        for (u32 i = 1; i < cmd.ElemCount; ++i) {
+            if (idx[i] < lo) lo = idx[i];
+            if (idx[i] > hi) hi = idx[i];
         }
+        const ImDrawVert* vtx = dl->VtxBuffer.Data + cmd.VtxOffset;
+        mix(vtx + lo, (size_t)(hi - lo + 1) * sizeof(ImDrawVert));
     }
-    return h;
+}
+
+void hash_draw_layers(const ImDrawData* dd, const ImDrawList* fg_dl, int fast_cmd_start, u64& h_static, u64& h_fast) {
+    h_static = 1469598103934665603ull;
+    h_fast = 1469598103934665603ull;
+    for (const ImDrawList* dl : dd->CmdLists) {
+        const int split = (dl == fg_dl) ? std::min(fast_cmd_start, dl->CmdBuffer.Size) : dl->CmdBuffer.Size;
+        for (int ci = 0; ci < split; ++ci) mix_cmd_hash(h_static, dl, dl->CmdBuffer[ci]);
+        for (int ci = split; ci < dl->CmdBuffer.Size; ++ci) mix_cmd_hash(h_fast, dl, dl->CmdBuffer[ci]);
+    }
 }
 
 // ------------------------------------------------------------------ dialog state
@@ -1374,9 +1587,47 @@ void sample_laptimes(u64 now) {
     g_lap = cur;
 }
 
+struct LapTimesUi {
+    bool loaded = false;
+    float x = -1.0f;       // logical 720p X; <0 = auto right-aligned
+    float y = -1.0f;       // logical 720p Y; <0 = auto below native timer
+    float scale = 1.0f;    // 0.75..1.85
+    bool dragging_move = false;
+    bool dragging_resize = false;
+    bool hover_grip = false;
+    bool was_down = false;
+    float drag_mx = 0, drag_my = 0;
+    float drag_x = 0, drag_y = 0, drag_scale = 1.0f;
+};
+LapTimesUi g_lap_ui;
+
+void load_lap_config() {
+    if (g_lap_ui.loaded) return;
+    g_lap_ui.loaded = true;
+    FILE* f = fopen("fastest_lap.ini", "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        float v = 0;
+        if (sscanf(line, "x=%f", &v) == 1 && std::isfinite(v)) g_lap_ui.x = v;
+        else if (sscanf(line, "y=%f", &v) == 1 && std::isfinite(v)) g_lap_ui.y = v;
+        else if (sscanf(line, "scale=%f", &v) == 1 && std::isfinite(v)) g_lap_ui.scale = std::clamp(v, 0.75f, 1.85f);
+    }
+    fclose(f);
+}
+
+void save_lap_config() {
+    FILE* f = fopen("fastest_lap.ini", "w");
+    if (!f) return;
+    fprintf(f, "x=%.1f\ny=%.1f\nscale=%.3f\n", g_lap_ui.x, g_lap_ui.y, g_lap_ui.scale);
+    fclose(f);
+}
+
 void draw_laptimes(ImDrawList* dl, float W, float H) {
     if (!g_lap.in_session) return;
+    load_lap_config();
     const float S = ui_scale(W, H);
+    const float U = S * g_lap_ui.scale;
     const ImU32 GREEN = IM_COL32(124, 224, 138, 255);
     const ImU32 AMBER = IM_COL32(244, 198, 96, 255);
     const ImU32 SILVER = IM_COL32(220, 224, 232, 255);
@@ -1393,45 +1644,89 @@ void draw_laptimes(ImDrawList* dl, float W, float H) {
     }
 
     // 2006 F1 CE "Melhor Volta" broadcast timing tower style
-    const float sz_hdr = 12.5f * S, sz_tag = 13 * S, sz_val = 15.5f * S, sz_sub = 13 * S;
-    const float hdr_h = 19 * S, row_h = 22 * S, cell_w = 44 * S;
-    const float bw = 204 * S, bh = hdr_h + row_h * 2;
-    const float x1 = W - 14 * S, x0 = x1 - bw;
-    // Positioned below the game's native top-right lap timer so they never overlap
-    const float y0 = g_right_top * S, y1 = y0 + bh;
+    const float sz_hdr = 12.5f * U, sz_tag = 13 * U, sz_val = 15.5f * U, sz_sub = 13 * U;
+    const float hdr_h = 19 * U, row_h = 22 * U, cell_w = 44 * U;
+    const float bw = 204 * U, bh = hdr_h + row_h * 2;
+    float x0 = (g_lap_ui.x >= 0.0f) ? (g_lap_ui.x * S) : (W - 14 * S - bw);
+    float y0 = (g_lap_ui.y >= 0.0f) ? (g_lap_ui.y * S) : (g_right_top * S);
+    x0 = std::clamp(x0, 4.0f, std::max(4.0f, W - bw - 4.0f));
+    y0 = std::clamp(y0, 4.0f, std::max(4.0f, H - bh - 4.0f));
+    const float x1 = x0 + bw, y1 = y0 + bh;
+
+    // Mouse drag to reposition / bottom-right corner grip to resize (persisted to fastest_lap.ini)
+    const host::MouseState m = host::mouse_state();
+    const bool in = m.x >= 0.0f && m.y >= 0.0f;
+    const bool down = in && ((m.buttons & 1) != 0);
+    const float mx = m.x * W, my = m.y * H;
+    const float grip = 14.0f * U;
+    const bool in_grip = in && (mx >= x1 - grip && mx <= x1 + 4.0f && my >= y1 - grip && my <= y1 + 4.0f);
+    const bool in_box = in && (mx >= x0 && mx <= x1 && my >= y0 && my <= y1);
+    g_lap_ui.hover_grip = in_grip || g_lap_ui.dragging_resize;
+
+    if (down && !g_lap_ui.was_down) {
+        if (in_grip) {
+            g_lap_ui.dragging_resize = true;
+            g_lap_ui.drag_mx = mx; g_lap_ui.drag_my = my;
+            g_lap_ui.drag_scale = g_lap_ui.scale;
+        } else if (in_box) {
+            g_lap_ui.dragging_move = true;
+            g_lap_ui.drag_mx = mx; g_lap_ui.drag_my = my;
+            g_lap_ui.drag_x = x0 / S; g_lap_ui.drag_y = y0 / S;
+        }
+    } else if (!down && g_lap_ui.was_down) {
+        if (g_lap_ui.dragging_move || g_lap_ui.dragging_resize) save_lap_config();
+        g_lap_ui.dragging_move = false;
+        g_lap_ui.dragging_resize = false;
+    } else if (down) {
+        if (g_lap_ui.dragging_resize) {
+            const float d = (mx - g_lap_ui.drag_mx) / (204.0f * S);
+            g_lap_ui.scale = std::clamp(g_lap_ui.drag_scale + d, 0.75f, 1.85f);
+        } else if (g_lap_ui.dragging_move) {
+            g_lap_ui.x = std::clamp(g_lap_ui.drag_x + (mx - g_lap_ui.drag_mx) / S, 4.0f, std::max(4.0f, (W - bw) / S));
+            g_lap_ui.y = std::clamp(g_lap_ui.drag_y + (my - g_lap_ui.drag_my) / S, 4.0f, std::max(4.0f, (H - bh) / S));
+        }
+    }
+    g_lap_ui.was_down = down;
+
     const float r1_y0 = y0 + hdr_h, r1_y1 = r1_y0 + row_h;
     const float r2_y0 = r1_y1, r2_y1 = y1;
 
     // Header bar: 2006 FOM steel-blue metallic gradient ("FASTEST LAP")
     f1_grad_rect(dl, ImVec2(x0, y0), ImVec2(x1, r1_y0), IM_COL32(108, 118, 144, 236), IM_COL32(72, 79, 100, 240));
     const float hw = text_w(F.medium, sz_hdr, "FASTEST LAP");
-    f1_shadow_text(dl, F.medium, sz_hdr, ImVec2(x0 + (bw - hw) * 0.5f, y0 + 3 * S), WHITE, "FASTEST LAP", S);
+    f1_shadow_text(dl, F.medium, sz_hdr, ImVec2(x0 + (bw - hw) * 0.5f, y0 + 3 * U), WHITE, "FASTEST LAP", U);
 
     // Row 1 (AI Best): classic 2006 grey index cell + dark translucent timing cell
     f1_grad_rect(dl, ImVec2(x0, r1_y0), ImVec2(x0 + cell_w, r1_y1), IM_COL32(118, 124, 138, 236), IM_COL32(84, 89, 102, 240));
     f1_grad_rect(dl, ImVec2(x0 + cell_w, r1_y0), ImVec2(x1, r1_y1), IM_COL32(34, 37, 44, 226), IM_COL32(16, 18, 22, 236));
     const float tw1 = text_w(F.medium, sz_tag, tag);
-    f1_shadow_text(dl, F.medium, sz_tag, ImVec2(x0 + (cell_w - tw1) * 0.5f, r1_y0 + 4 * S), WHITE, tag, S);
-    f1_shadow_text(dl, F.medium, sz_val, ImVec2(x0 + cell_w + 10 * S, r1_y0 + 2.5f * S), WHITE, ai_t, S);
+    f1_shadow_text(dl, F.medium, sz_tag, ImVec2(x0 + (cell_w - tw1) * 0.5f, r1_y0 + 4 * U), WHITE, tag, U);
+    f1_shadow_text(dl, F.medium, sz_val, ImVec2(x0 + cell_w + 10 * U, r1_y0 + 2.5f * U), WHITE, ai_t, U);
     const float aiw = text_w(F.medium, sz_sub, "AI");
-    f1_shadow_text(dl, F.medium, sz_sub, ImVec2(x1 - 8 * S - aiw, r1_y0 + 4 * S), SILVER, "AI", S);
+    f1_shadow_text(dl, F.medium, sz_sub, ImVec2(x1 - 8 * U - aiw, r1_y0 + 4 * U), SILVER, "AI", U);
 
     // Row 2 (Player Best): metallic white driver cell + dark translucent timing cell + delta
     f1_grad_rect(dl, ImVec2(x0, r2_y0), ImVec2(x0 + cell_w, r2_y1), IM_COL32(244, 246, 250, 242), IM_COL32(206, 211, 220, 242));
     f1_grad_rect(dl, ImVec2(x0 + cell_w, r2_y0), ImVec2(x1, r2_y1), IM_COL32(28, 30, 36, 228), IM_COL32(12, 14, 18, 238));
     const float tw2 = text_w(F.medium, sz_tag, "YOU");
-    text(dl, F.medium, sz_tag, ImVec2(x0 + (cell_w - tw2) * 0.5f, r2_y0 + 4 * S), IM_COL32(22, 25, 32, 255), "YOU");
-    f1_shadow_text(dl, F.medium, sz_val, ImVec2(x0 + cell_w + 10 * S, r2_y0 + 2.5f * S), WHITE, hu_t, S);
+    text(dl, F.medium, sz_tag, ImVec2(x0 + (cell_w - tw2) * 0.5f, r2_y0 + 4 * U), IM_COL32(22, 25, 32, 255), "YOU");
+    f1_shadow_text(dl, F.medium, sz_val, ImVec2(x0 + cell_w + 10 * U, r2_y0 + 2.5f * U), WHITE, hu_t, U);
     if (*delta_buf) {
         const float dw = text_w(F.medium, sz_sub, delta_buf);
-        f1_shadow_text(dl, F.medium, sz_sub, ImVec2(x1 - 8 * S - dw, r2_y0 + 4 * S), delta_col, delta_buf, S);
+        f1_shadow_text(dl, F.medium, sz_sub, ImVec2(x1 - 8 * U - dw, r2_y0 + 4 * U), delta_col, delta_buf, U);
     }
 
     // Crisp 1 px internal dividers + metallic border
     dl->AddLine(ImVec2(x0, r1_y0), ImVec2(x1, r1_y0), IM_COL32(18, 20, 26, 210), 1.0f);
     dl->AddLine(ImVec2(x0, r2_y0), ImVec2(x1, r2_y0), IM_COL32(18, 20, 26, 210), 1.0f);
     dl->AddLine(ImVec2(x0 + cell_w, r1_y0), ImVec2(x0 + cell_w, y1), IM_COL32(18, 20, 26, 200), 1.0f);
-    f1_frame(dl, ImVec2(x0, y0), ImVec2(x1, y1), S);
+    f1_frame(dl, ImVec2(x0, y0), ImVec2(x1, y1), U);
+
+    // Subtle bottom-right resize grip
+    const ImU32 grip_col = g_lap_ui.hover_grip ? IM_COL32(255, 255, 255, 240) : IM_COL32(220, 224, 232, 130);
+    const float g1 = 4.5f * U, g2 = 9.5f * U, gt = std::max(1.2f, 1.3f * S);
+    dl->AddLine(ImVec2(x1 - g1, y1 - 1.0f), ImVec2(x1 - 1.0f, y1 - g1), grip_col, gt);
+    dl->AddLine(ImVec2(x1 - g2, y1 - 1.0f), ImVec2(x1 - 1.0f, y1 - g2), grip_col, gt);
 }
 
 // ------------------------------------------------------------------ 22-car Timing Tower (F8 / F1CE_TIMING_TOWER)
@@ -2671,7 +2966,6 @@ void draw_tv_classification(ImDrawList* dl, float W, float H, u64 now, bool show
     const float col_w = pos_w + name_w + val_w;
     const float col_gap = 8.0f * U;
     const float row_h = 19.0f * U;
-    const float hdr_h = 17.0f * U;
     const int cols = (show_n > 4) ? 2 : 1;
     const int rows_per_col = std::min(4, show_n);
     const float total_w = cols * col_w + (cols > 1 ? col_gap : 0.0f);
@@ -2682,8 +2976,7 @@ void draw_tv_classification(ImDrawList* dl, float W, float H, u64 now, bool show
     float x0 = (g_tvc_ui.x >= 0.0f) ? (g_tvc_ui.x * S) : ((W - total_w) * 0.5f);
     float y_body = (g_tvc_ui.y >= 0.0f) ? (g_tvc_ui.y * S) : (H - bottom_pad - body_h);
     x0 = std::clamp(x0, 4.0f, std::max(4.0f, W - total_w - 4.0f));
-    y_body = std::clamp(y_body, hdr_h + 4.0f, std::max(hdr_h + 4.0f, H - body_h - 4.0f));
-    const float y_hdr = y_body - hdr_h;
+    y_body = std::clamp(y_body, 4.0f, std::max(4.0f, H - body_h - 4.0f));
     const float x1 = x0 + total_w;
     const float y1 = y_body + body_h;
 
@@ -2694,7 +2987,7 @@ void draw_tv_classification(ImDrawList* dl, float W, float H, u64 now, bool show
     const float mx = m.x * W, my = m.y * H;
     const float grip = 16.0f * U;
     const bool in_grip = in && (mx >= x1 - grip && mx <= x1 + 4.0f && my >= y1 - grip && my <= y1 + 4.0f);
-    const bool in_box = in && (mx >= x0 && mx <= x1 && my >= y_hdr && my <= y1);
+    const bool in_box = in && (mx >= x0 && mx <= x1 && my >= y_body && my <= y1);
     g_tvc_ui.hover_grip = in_grip || g_tvc_ui.dragging_resize;
 
     if (down && !g_tvc_ui.was_down) {
@@ -2718,41 +3011,11 @@ void draw_tv_classification(ImDrawList* dl, float W, float H, u64 now, bool show
             g_tvc.start_us.store(now - page * page_us, std::memory_order_relaxed);  // keep open while resizing
         } else if (g_tvc_ui.dragging_move) {
             g_tvc_ui.x = std::clamp(g_tvc_ui.drag_x + (mx - g_tvc_ui.drag_mx) / S, 4.0f, std::max(4.0f, (W - total_w) / S));
-            g_tvc_ui.y = std::clamp(g_tvc_ui.drag_y + (my - g_tvc_ui.drag_my) / S, 24.0f, std::max(24.0f, (H - body_h) / S));
+            g_tvc_ui.y = std::clamp(g_tvc_ui.drag_y + (my - g_tvc_ui.drag_my) / S, 4.0f, std::max(4.0f, (H - body_h) / S));
             g_tvc.start_us.store(now - page * page_us, std::memory_order_relaxed);  // keep open while dragging
         }
     }
     g_tvc_ui.was_down = down;
-
-    // Top-left broadcast header pill (matching the 2006 SIEMENS / FOM top bar)
-    char hdr_buf[48];
-    if (g_tower.is_race_mode && g_tower.total_laps > 0) {
-        snprintf(hdr_buf, sizeof(hdr_buf), "%s  -  LAP %d/%d",
-                 stops_mode ? "PIT STOPS" : "RACE ORDER",
-                 std::max(1, g_tower.leader_lap), g_tower.total_laps);
-    } else {
-        snprintf(hdr_buf, sizeof(hdr_buf), "%s", stops_mode ? "PIT STOPS" : "CLASSIFICATION");
-    }
-    f1_grad_rect(dl, ImVec2(x0, y_hdr), ImVec2(x0 + col_w, y_body),
-                 IM_COL32(242, 245, 250, 240), IM_COL32(204, 210, 220, 240));
-    const float hsz = 10.5f * U;
-    const float hw = text_w(F.medium, hsz, hdr_buf);
-    text(dl, F.medium, hsz, ImVec2(x0 + (col_w - hw) * 0.5f, y_hdr + 3.0f * U), IM_COL32(24, 30, 44, 255), hdr_buf);
-    f1_frame(dl, ImVec2(x0, y_hdr), ImVec2(x0 + col_w, y_body), U);
-
-    // Subtle page indicator on top-right when 2 columns are shown
-    if (cols == 2) {
-        char ptag[24];
-        snprintf(ptag, sizeof(ptag), "P%d-%d", base_idx + 1, base_idx + show_n);
-        const float px0 = x0 + col_w + col_gap;
-        const float pw = 48.0f * U;
-        f1_grad_rect(dl, ImVec2(px0 + col_w - pw, y_hdr), ImVec2(px0 + col_w, y_body),
-                     IM_COL32(52, 58, 72, 232), IM_COL32(30, 34, 44, 236));
-        const float tw = text_w(F.medium, 10.0f * U, ptag);
-        text(dl, F.medium, 10.0f * U, ImVec2(px0 + col_w - pw + (pw - tw) * 0.5f, y_hdr + 3.0f * U),
-             IM_COL32(226, 232, 244, 245), ptag);
-        f1_frame(dl, ImVec2(px0 + col_w - pw, y_hdr), ImVec2(px0 + col_w, y_body), U);
-    }
 
     const float rsz = 12.0f * U;
     for (int col = 0; col < cols; ++col) {
@@ -3469,10 +3732,7 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
     g_right_top = tv_on && !tv_logo_bottom() ? TV_TOP + std::round(g_tv.sh * tv_logo_scale()) + 8 : 92;
     if (tv_on && !dialog && !(show_bar && tv_logo_bottom())) draw_tv_logo(dl, (float)win_w, (float)win_h);
     if (dialog) draw_dialog_locked(dl, (float)win_w, (float)win_h);
-    else if (show_bar) draw_bar_locked(dl, (float)win_w, (float)win_h);
     else if (show_photo) draw_photo_locked(dl, (float)win_w, (float)win_h);
-    if (fps_on) draw_fps(dl, (float)win_w, (float)win_h);
-    if (speed_on && !dialog) draw_speed(dl, (float)win_w, (float)win_h);
     if (lap_on && !dialog) draw_laptimes(dl, (float)win_w, (float)win_h);
     if (tower_on && !dialog) {
         tower_mouse_locked((float)win_w, (float)win_h);
@@ -3483,22 +3743,42 @@ bool frame(u32 win_w, u32 win_h, Image* out) {
     if (wx_on && !dialog) draw_weather_forecast(dl, (float)win_w, (float)win_h, lap_on, mfd_on);
     if (pen_on && !dialog) draw_penalty_banner_locked(dl, (float)win_w, (float)win_h);
     if (note_on && !dialog) draw_note_locked(dl, (float)win_w, (float)win_h);
+
+    // Split draw list: everything above is slow/static (cached in g_static_target);
+    // Replay bar, FPS, and Speedometer below update at up to 60 Hz and only re-rasterise/upload their own tiles.
+    if (dl->CmdBuffer.Size > 0 && dl->CmdBuffer.back().ElemCount > 0) dl->AddDrawCmd();
+    const int fast_cmd_start = (dl->CmdBuffer.Size > 0 && dl->CmdBuffer.back().ElemCount == 0)
+                                   ? (dl->CmdBuffer.Size - 1)
+                                   : dl->CmdBuffer.Size;
+    if (!dialog && show_bar) draw_bar_locked(dl, (float)win_w, (float)win_h);
+    if (fps_on) draw_fps(dl, (float)win_w, (float)win_h);
+    if (speed_on && !dialog) draw_speed(dl, (float)win_w, (float)win_h);
+
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     const bool tex_changed = update_textures(dd);
-    const u64 h = hash_draw_data(dd);
-    if (h != g_hash || tex_changed || g_target.w != win_w || g_target.h != win_h) {
+    static Target g_static_target;
+    static u64 g_fast_hash = 0;
+    u64 h_static = 0, h_fast = 0;
+    hash_draw_layers(dd, dl, fast_cmd_start, h_static, h_fast);
+    const bool size_changed = (g_target.w != win_w || g_target.h != win_h);
+    const bool static_changed = (h_static != g_hash) || tex_changed || size_changed;
+    const bool fast_changed = (h_fast != g_fast_hash);
+    if (static_changed || fast_changed) {
         g_target.w = win_w;
         g_target.h = win_h;
         g_target.px.resize((size_t)win_w * win_h);
-        raster(g_target, dd);
-        g_hash = h;
+        raster_layered(g_target, g_static_target, dd, dl, fast_cmd_start, static_changed);
+        g_hash = h_static;
+        g_fast_hash = h_fast;
         g_image_serial++;
     }
     out->w = g_target.w;
     out->h = g_target.h;
     out->px = g_target.px.data();
     out->serial = g_image_serial;
+    out->dirty = g_target.dirty.empty() ? nullptr : g_target.dirty.data();
+    out->dirty_count = (u32)g_target.dirty.size();
     return true;
 }
 

@@ -3358,15 +3358,44 @@ void overlay_pass(u32 index) {
         serial = 0;
     }
     if (im.serial != serial) {
-        const u32 bytes = im.w * im.h * 4;
-        VkBuffer buf;
-        ptrdiff_t soff;
-        memcpy(staging(bytes, &buf, &soff), im.px, bytes);
-        VkBufferImageCopy c{};
-        c.bufferOffset = (VkDeviceSize)soff;
-        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        c.imageExtent = {im.w, im.h, 1};
-        vkCmdCopyBufferToImage(g_ucb, buf, g_overlay_img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        if (serial != 0 && im.dirty && im.dirty_count > 0) {
+            u32 total_bytes = 0;
+            for (u32 i = 0; i < im.dirty_count; ++i) total_bytes += im.dirty[i].w * im.dirty[i].h * 4u;
+            if (total_bytes > 0) {
+                VkBuffer buf;
+                ptrdiff_t soff;
+                u8* dst = (u8*)staging(total_bytes, &buf, &soff);
+                static std::vector<VkBufferImageCopy> copies;
+                copies.clear();
+                copies.reserve(im.dirty_count);
+                u32 off = 0;
+                for (u32 i = 0; i < im.dirty_count; ++i) {
+                    const auto& r = im.dirty[i];
+                    const u32 row_bytes = r.w * 4u;
+                    for (u32 y = 0; y < r.h; ++y) {
+                        memcpy(dst + off + y * row_bytes, im.px + (size_t)(r.y + y) * im.w + r.x, row_bytes);
+                    }
+                    VkBufferImageCopy c{};
+                    c.bufferOffset = (VkDeviceSize)soff + off;
+                    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    c.imageOffset = {(s32)r.x, (s32)r.y, 0};
+                    c.imageExtent = {r.w, r.h, 1};
+                    copies.push_back(c);
+                    off += r.h * row_bytes;
+                }
+                vkCmdCopyBufferToImage(g_ucb, buf, g_overlay_img->img, VK_IMAGE_LAYOUT_GENERAL, (u32)copies.size(), copies.data());
+            }
+        } else {
+            const u32 bytes = im.w * im.h * 4;
+            VkBuffer buf;
+            ptrdiff_t soff;
+            memcpy(staging(bytes, &buf, &soff), im.px, bytes);
+            VkBufferImageCopy c{};
+            c.bufferOffset = (VkDeviceSize)soff;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.imageExtent = {im.w, im.h, 1};
+            vkCmdCopyBufferToImage(g_ucb, buf, g_overlay_img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        }
         serial = im.serial;
     }
     const u32 slot = tex_slot(g_overlay_img, 0);
